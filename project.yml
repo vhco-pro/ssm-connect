@@ -37,6 +37,9 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         # Task I3 / NF-04 — outbound-network entitlement, applied during code signing.
         CODE_SIGN_ENTITLEMENTS: SSMConnect/SSMConnect.entitlements
+      configs:
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
     dependencies:
       # The thin @main shell depends only on the local package; the AWS SDK products
       # are SSMConnectKit's dependencies (declared in its Package.swift).

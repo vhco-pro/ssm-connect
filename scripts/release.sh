@@ -71,6 +71,7 @@ if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
     "CODE_SIGNING_REQUIRED=YES"
     "CODE_SIGNING_ALLOWED=YES"
     "ENABLE_HARDENED_RUNTIME=YES"
+    "CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO"
     "OTHER_CODE_SIGN_FLAGS=--timestamp"
   )
 else
@@ -144,6 +145,10 @@ if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
   verify_signed_binary "$RELEASE_APP/Contents/Helpers/session-manager-plugin"
   verify_signed_binary "$RELEASE_APP/Contents/Helpers/ssm-connect-proxy"
   verify_signed_binary "$RELEASE_APP" "$EXPECTED_BUNDLE_ID"
+  if codesign -d --entitlements :- "$RELEASE_APP" 2>/dev/null | grep -q "com.apple.security.get-task-allow"; then
+    echo "ERROR: $RELEASE_APP unexpectedly contains com.apple.security.get-task-allow" >&2
+    exit 1
+  fi
 fi
 
 mkdir -p "$DIST"
