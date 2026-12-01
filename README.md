@@ -205,8 +205,8 @@ profile folder, a closed browser and explicit proxy-setup confirmation. It keeps
 logins in place without reading or importing them. **Restore Browser Settings** restores only
 owned proxy values and refuses later user/extension/policy changes; close Zen first.
 
-The verified preview matrix is Chrome **156.0.8078.12** (Separate Browser) and Zen **1.23.1b**
-(both modes). Other versions/products are unavailable until verified. Chrome existing-profile
+Supported browsers are Chrome (Separate Browser) and Zen (both modes), across installed versions.
+Other products are unavailable until verified. Chrome existing-profile
 setup requires a separately approved extension and is not implemented. Shared Chromium/Firefox
 backends do not automatically enable Edge/Firefox or untested forks.
 
