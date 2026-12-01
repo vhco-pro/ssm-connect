@@ -71,14 +71,11 @@ so nothing changes unless you opt in.
 brew install --cask vhco-pro/tap/ssm-connect
 ```
 
-The app is **ad-hoc signed (not notarized)**, so on first launch macOS Gatekeeper will block it.
-Approve it once with either:
+Releases are **Developer ID signed and notarized** by **VH & Co** (`65UAFJ389P`), so Homebrew
+installs and upgrades pass macOS Gatekeeper without stripping quarantine attributes. Updates ship
+through `brew upgrade`.
 
-```bash
-xattr -dr com.apple.quarantine "/Applications/SSMConnect.app"
-```
-
-…or right-click **SSMConnect.app** in Finder → **Open**. Updates ship through `brew upgrade`.
+*(Only older ad-hoc releases prior to `v0.8.0` required `xattr -dr com.apple.quarantine "/Applications/SSMConnect.app"`.)*
 
 ## First launch
 

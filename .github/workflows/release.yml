@@ -1,8 +1,8 @@
 # Copyright (c) 2026 VH & Co BV. Licensed under the Apache License 2.0. See LICENSE for details.
 #
 # Single-job release on push to main. michielvha/gitversion-tag-action computes the next version
-# from conventional commits and tags it; we then build the ad-hoc-signed .app on macOS and publish
-# a vX.Y.Z GitHub Release with the zip asset. The Homebrew cask is bumped by vhco-pro/homebrew-tap.
+# from conventional commits and tags it; we then build, Developer ID sign, notarize, staple, and
+# publish a vX.Y.Z GitHub Release with the zip asset. The Homebrew cask is bumped by vhco-pro/homebrew-tap.
 
 name: Release
 
@@ -17,12 +17,17 @@ on:
       - 'docs/**'
   workflow_dispatch:
 
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
 permissions: {}
 
 jobs:
   release:
     # macOS 26 (Tahoe) runner — ships Xcode 26, which compiles the Icon Composer AppIcon.icon.
     runs-on: macos-26
+    environment: release
     permissions:
       contents: write # tag + create the GitHub Release
     steps:
@@ -48,24 +53,94 @@ jobs:
           xcodebuild -version
           echo "version=$(xcodebuild -version | head -1 | awk '{print $2}')" >> "$GITHUB_OUTPUT"
 
-      - name: Cache SwiftPM + build products
+      - name: Cache SwiftPM dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .build/DerivedData/SourcePackages
-            .build/DerivedData/Build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-${{ runner.os }}-xc${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml') }}
+          key: spm-${{ runner.os }}-xc${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'SSMConnectKit/Package.resolved') }}
           restore-keys: |
             spm-${{ runner.os }}-xc${{ steps.xcode.outputs.version }}-
             spm-${{ runner.os }}-
+
+      - name: Set up Apple signing keychain and notarization key
+        id: signing
+        env:
+          P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for var in P12_BASE64 P12_PASSWORD NOTARY_P8_BASE64 NOTARY_KEY_ID NOTARY_ISSUER_ID APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required signing/notarization input: ${var}"
+              exit 1
+            fi
+          done
+
+          KEYCHAIN_PATH="${RUNNER_TEMP}/ssm-connect-signing.keychain-db"
+          P12_PATH="${RUNNER_TEMP}/developer-id.p12"
+          NOTARY_KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+          KEYCHAIN_PASS=$(openssl rand -base64 32 | tr -d '\n')
+
+          # Save original user keychain search list for unconditional cleanup
+          security list-keychains -d user | sed 's/^[[:space:]]*"\(.*\)"$/\1/' > "${RUNNER_TEMP}/orig-keychains.txt"
+
+          # Decode certificate and notarization key with owner-only permissions
+          umask 077
+          printf '%s' "${P12_BASE64}" | base64 --decode > "${P12_PATH}"
+          printf '%s' "${NOTARY_P8_BASE64}" | base64 --decode > "${NOTARY_KEY_PATH}"
+
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${P12_PATH}" -k "${KEYCHAIN_PATH}" -P "${P12_PASSWORD}" -f pkcs12 -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+
+          # Add temporary keychain to user search list
+          ORIG_KEYCHAINS=()
+          while IFS= read -r kc; do
+            [ -n "${kc}" ] && ORIG_KEYCHAINS+=("${kc}")
+          done < "${RUNNER_TEMP}/orig-keychains.txt"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" "${ORIG_KEYCHAINS[@]}"
+
+          # Delete decoded .p12 now that it is imported into the temporary keychain
+          rm -f "${P12_PATH}"
+
+          # Resolve the exact Developer ID Application identity for the expected Team ID
+          SIGN_IDENTITY=$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" \
+            | grep "Developer ID Application:.*(${APPLE_TEAM_ID})" \
+            | head -n 1 \
+            | sed -E 's/.*"([^"]+)".*/\1/' || true)
+
+          if [ -z "${SIGN_IDENTITY}" ]; then
+            echo "::error::No Developer ID Application signing identity found for Team ID ${APPLE_TEAM_ID}"
+            security find-identity -v -p codesigning "${KEYCHAIN_PATH}" || true
+            exit 1
+          fi
+
+          echo "Resolved signing identity: ${SIGN_IDENTITY}"
+          echo "identity=${SIGN_IDENTITY}" >> "${GITHUB_OUTPUT}"
+          echo "notary_key_path=${NOTARY_KEY_PATH}" >> "${GITHUB_OUTPUT}"
 
       - name: Stamp version
         run: |
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.version.outputs.semVer }}" SSMConnect/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" SSMConnect/Info.plist
 
-      - name: Build + package the signed .app
+      - name: Build, sign, notarize, staple, and package .app
+        env:
+          SSM_CONNECT_REQUIRE_SIGNED: '1'
+          SSM_CONNECT_NOTARIZE: '1'
+          SSM_CONNECT_SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY_PATH: ${{ steps.signing.outputs.notary_key_path }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: ./scripts/release.sh
 
       - name: Verify the app icon compiled (fail loudly, never ship a blank icon)
@@ -76,6 +151,21 @@ jobs:
           test -f "$APP/Contents/Resources/AppIcon.icns" \
             || { echo "::error::no AppIcon.icns in the bundle"; exit 1; }
           echo "AppIcon compiled"
+
+      - name: Clean up signing keychain and temporary credentials
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP}/orig-keychains.txt" ]; then
+            ORIG_KEYCHAINS=()
+            while IFS= read -r kc; do
+              [ -n "${kc}" ] && ORIG_KEYCHAINS+=("${kc}")
+            done < "${RUNNER_TEMP}/orig-keychains.txt"
+            if [ "${#ORIG_KEYCHAINS[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}" || true
+            fi
+          fi
+          security delete-keychain "${RUNNER_TEMP}/ssm-connect-signing.keychain-db" 2>/dev/null || true
+          rm -f "${RUNNER_TEMP}/developer-id.p12" "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/orig-keychains.txt"
 
       - name: Publish GitHub Release
         env:
