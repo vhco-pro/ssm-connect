@@ -60,11 +60,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Swift on Linux
-        if: runner.os == 'Linux'
-        uses: swift-actions/setup-swift@7e293214cba9e9225c93ce3267f17f6efdb656a8 # reviewed v3 development commit
-        with:
-          swift-version: "6.4.2"
       - name: Set up Swift on Windows
         if: runner.os == 'Windows'
         uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257 # reviewed main commit
@@ -78,6 +73,8 @@ jobs:
           # MSVC STL (14.52) that rejects Clang older than 22 when swift-crypto's C++ builds.
           if [ "$RUNNER_OS" = "Windows" ]; then
             swift test --package-path SSMConnectKit/AWSClient -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            bash scripts/linux/test-in-containers.sh noble '' SSMConnectKit/AWSClient
           else
             swift test --package-path SSMConnectKit/AWSClient
           fi
@@ -94,11 +91,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Swift on Linux
-        if: runner.os == 'Linux'
-        uses: swift-actions/setup-swift@7e293214cba9e9225c93ce3267f17f6efdb656a8 # reviewed v3 development commit
-        with:
-          swift-version: "6.4.2"
       - name: Set up Swift on Windows
         if: runner.os == 'Windows'
         uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257 # reviewed main commit
@@ -112,7 +104,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             swift test --package-path SSMConnectKit --filter 'SSMConnectHelperTests|SSMConnectWorkflowTests|SSMConnectAWSTests|SSMConnectWindowsTests' -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
           else
-            swift test --package-path SSMConnectKit --filter 'SSMConnectHelperTests|SSMConnectWorkflowTests|SSMConnectAWSTests|SSMConnectLinuxTests'
+            bash scripts/linux/test-in-containers.sh noble
           fi
 
   # The full macOS package suite, app targets and helper included, so a failing macOS test blocks

@@ -8,10 +8,11 @@
 #
 #   scripts/linux/test-in-containers.sh                 # both distributions, the default suites
 #   scripts/linux/test-in-containers.sh noble 'SSMConnectLinuxTests'
+#   scripts/linux/test-in-containers.sh noble '' SSMConnectKit/AWSClient
 #
-# The first argument picks the distribution (noble, fedora43 or all); the second is a swift test
-# --filter. Versions come only from Package.resolved, which a Linux resolution would otherwise
-# rewrite without the macOS-only pins. Each distribution's transcript is kept in the cache directory as test-<distro>.log.
+# The first argument picks the distribution (noble, fedora43 or all). The second
+# is a Swift test filter. An empty filter runs all tests in the package named
+# by the third argument. Swift uses the selected package's Package.resolved.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +20,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 cache="${SSM_LINUX_CACHE:-/tmp/ssm-linux-build}"
 which="${1:-all}"
-filter="${2:-SSMConnectLinuxTests|SSMConnectWorkflowTests|SSMConnectHelperTests|SSMConnectAWSTests}"
+filter="${2-SSMConnectLinuxTests|SSMConnectWorkflowTests|SSMConnectHelperTests|SSMConnectAWSTests}"
+package="${3:-SSMConnectKit}"
+test_options=()
+if [[ -n "$filter" ]]; then
+  test_options=(--filter "$filter")
+fi
 
 image_for() {
   case "$1" in
@@ -34,17 +40,22 @@ image_for() {
 }
 
 run() {
-  local distro="$1" image log
+  local distro="$1" image log build
   image="$(image_for "$distro")"
-  mkdir -p "$cache/$distro"
+  build="$cache/$distro"
   log="$cache/test-$distro.log"
-  echo "== $distro ($image): swift test --filter '$filter'"
+  if [[ "$package" != SSMConnectKit ]]; then
+    build="$build/${package##*/}"
+    log="$cache/test-$distro-${package##*/}.log"
+  fi
+  mkdir -p "$build"
+  echo "== $distro ($image): $package swift test ${test_options[*]}"
   set +e
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e NO_COLOR=1 \
     -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro \
-    -v "$repo":/repo -v "$cache/$distro":/build -w /repo/SSMConnectKit "$image" \
+    -v "$repo":/repo -v "$build":/build -w "/repo/$package" "$image" \
     bash -c 'mkdir -p /tmp/home && cat /etc/os-release | grep PRETTY_NAME && swift --version 2>&1 | head -1 &&
-             swift test --build-system native --scratch-path /build --only-use-versions-from-resolved-file --filter "$0"' "$filter" > "$log" 2>&1
+             swift test --build-system native --scratch-path /build --only-use-versions-from-resolved-file "$@"' -- "${test_options[@]}" > "$log" 2>&1
   local status=$?
   set -e
   grep -E "PRETTY_NAME|Swift version|error:|Test run with|✘|recorded an issue" "$log" | grep -v "skipping cache" | head -40
