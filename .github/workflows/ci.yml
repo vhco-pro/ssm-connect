@@ -12,9 +12,9 @@
 # GitHub Release first, without GitHub's latest mark. Each platform job then builds and uploads
 # only its own assets, so a failed platform leaves its asset missing without blocking the others:
 #
-#   macos    the ad-hoc-signed .app ZIP; macos-latest then marks the newest release with a macOS
-#            ZIP as latest, in the queued release-latest group, so Homebrew's sync (which reads
-#            the latest release) always finds a ZIP and a late older build never displaces it
+#   macos    the Developer ID signed and notarized .app ZIP on main; macos-preview builds an
+#            ad-hoc ZIP for a prerelease. macos-latest marks the newest stable release with a ZIP
+#            as latest, so the Homebrew sync always finds one.
 #   windows  the per-user MSI, its checksum and the WinGet manifest hashed from that MSI
 #   linux    the Fedora 43 .rpm and the Ubuntu 24.04 .deb, each with its checksum
 #
@@ -176,59 +176,77 @@ jobs:
             "$([ "$PRERELEASE" = true ] && echo --prerelease)"
 
   macos:
-    name: macOS app
+    name: macOS signed release
     needs: [version, release]
-    if: needs.version.outputs.tagged == 'true'
+    if: needs.version.outputs.tagged == 'true' && github.ref_name == github.event.repository.default_branch
     # macOS 26 (Tahoe) runner: ships Xcode 26, which compiles the Icon Composer AppIcon.icon.
     runs-on: macos-26
+    environment: release
     permissions:
       contents: write # upload the ZIP
     steps:
-      - name: Fail on request (test run)
-        if: inputs.fail_job == 'macos' && github.ref_name != github.event.repository.default_branch && github.run_attempt == 1
-        shell: bash
-        run: |
-          echo "::error::Failing the macos job on request for this test run."
-          exit 1
-
-      - name: Checkout
+      - &macos_checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install XcodeGen
+      - &install_xcodegen
+        name: Install XcodeGen
         run: brew install xcodegen
-
-      - name: Select the newest installed Xcode
+      - &select_release_xcode
+        name: Select the newest installed Xcode
         id: xcode
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)/Contents/Developer"
           xcodebuild -version
           echo "version=$(xcodebuild -version | head -1 | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-
-      - name: Cache SwiftPM + build products
+      - &cache_macos_build
+        name: Cache SwiftPM dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .build/DerivedData/SourcePackages
-            .build/DerivedData/Build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-${{ runner.os }}-xc${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml') }}
+          key: spm-${{ runner.os }}-xc${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'SSMConnectKit/Package.resolved') }}
           restore-keys: |
             spm-${{ runner.os }}-xc${{ steps.xcode.outputs.version }}-
             spm-${{ runner.os }}-
-
-      - name: Stamp version
+      - &stamp_macos_version
+        name: Stamp version
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" SSMConnect/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" SSMConnect/Info.plist
 
-      - name: Build + package the signed .app
+      - name: Set up Apple signing keychain and notarization key
+        id: signing
+        env:
+          P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: bash scripts/release/macos-signing.sh setup
+
+      - name: Build, sign, notarize, staple, and package .app
+        env:
+          SSM_CONNECT_REQUIRE_SIGNED: '1'
+          SSM_CONNECT_NOTARIZE: '1'
+          SSM_CONNECT_SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY_PATH: ${{ steps.signing.outputs.notary_key_path }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: ./scripts/release.sh
 
-      - name: Verify the app icon compiled (fail loudly, never ship a blank icon)
+      - name: Clean up signing keychain and temporary credentials
+        if: always()
+        run: bash scripts/release/macos-signing.sh cleanup
+
+      - &verify_macos_icon
+        name: Verify the app icon compiled (fail loudly, never ship a blank icon)
         run: |
           APP=".build/DerivedData/Build/Products/Release/SSMConnect.app"
           plutil -p "$APP/Contents/Info.plist" | grep -q CFBundleIconName \
@@ -236,13 +254,41 @@ jobs:
           test -f "$APP/Contents/Resources/AppIcon.icns" \
             || { echo "::error::no AppIcon.icns in the bundle"; exit 1; }
           echo "AppIcon compiled"
-
-      - name: Upload the ZIP
+      - &upload_macos_zip
+        name: Upload the ZIP
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
         run: bash scripts/release/release-assets.sh upload-missing "$TAG" "dist/SSMConnect-${VERSION}.zip"
+
+  macos-preview:
+    name: macOS preview
+    needs: [version, release]
+    if: needs.version.outputs.tagged == 'true' && github.ref_name != github.event.repository.default_branch
+    # macOS 26 (Tahoe) runner: ships Xcode 26, which compiles the Icon Composer AppIcon.icon.
+    runs-on: macos-26
+    permissions:
+      contents: write # upload the ZIP
+    steps:
+      - name: Fail on request (test run)
+        if: inputs.fail_job == 'macos' && github.run_attempt == 1
+        shell: bash
+        run: |
+          echo "::error::Failing the macos job on request for this test run."
+          exit 1
+
+      - *macos_checkout
+      - *install_xcodegen
+      - *select_release_xcode
+      - *cache_macos_build
+      - *stamp_macos_version
+
+      - name: Build and package the ad-hoc signed .app
+        run: ./scripts/release.sh
+
+      - *verify_macos_icon
+      - *upload_macos_zip
 
   macos-latest:
     name: Mark the latest release

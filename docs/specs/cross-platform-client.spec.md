@@ -906,11 +906,11 @@ only on its `tagged` output, so a commit whose checks fail is never tagged. The
 WPF shell tests and the Qt host, shell and parity tests run inside the Windows and
 Linux jobs after the tag, as the release's own checks: one that fails every time
 leaves that release without the platform's asset, and the fix releases as the next
-version. The full macOS package suite runs in the `macos-package` check job, on a
-macOS runner, before the tag,
-so a failing macOS test blocks the tag; the macOS job then builds and verifies the
-signed app. Building
-and testing every artifact once, before the tag, is #43. The
+version. The full macOS package suite runs in the `macos-package` check job before
+the tag. For releases from `main`, the `macos` publishing job uses the protected
+`release` environment to sign with Developer ID, notarize, staple and verify the
+app. The `macos-preview` job uses ad-hoc signing for branch prereleases.
+Building and testing every artifact once, before the tag, is #43. The
 repository's own `gitversion.yml` is removed, so `chore` commits bump the patch as
 the standard intends. Because a `GITHUB_TOKEN` push starts no other workflow, the
 jobs that publish depend on the version job in the same run and act only when it
@@ -924,7 +924,7 @@ new push cancels the older run, so a prerelease cancelled partway stays partly
 published, or is completed as below. Separate macOS, Windows and Linux jobs then each build and
 upload only their own assets. A failed platform job leaves
 its asset missing without blocking the others. Releases are created without GitHub's latest mark. A separate latest-mark job,
-needing the macOS job, sets it once the ZIP is uploaded, unless a newer release
+needing the stable macOS job, sets it once the ZIP is uploaded, unless a newer release
 already has a macOS ZIP; it runs in a repository-wide `release-latest`
 concurrency group that queues rather than cancels. Because runs of `main` are
 serialized per ref, the only late older run is a Re-run failed jobs attempt after a

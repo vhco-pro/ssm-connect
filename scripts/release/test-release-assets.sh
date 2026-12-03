@@ -158,6 +158,13 @@ check "an uppercase SECRETS in a check job fails the graph check" '! graph "$wor
 yq '.jobs.lint-check = {"uses": "./.github/workflows/preview.yml"} | .jobs.version.needs += ["lint-check"]' "$ci" > "$work/called.yml"
 check "a check job calling a reusable workflow fails the graph check" '! graph "$work/called.yml"'
 
+SIGNED_GATE="needs.version.outputs.tagged == 'true'" yq '.jobs.macos.if = strenv(SIGNED_GATE)' "$ci" > "$work/signed-preview.yml"
+check "a signing job without the default-branch gate fails the graph check" '! graph "$work/signed-preview.yml"'
+yq '.jobs.macos-preview.environment = "release"' "$ci" > "$work/preview-env.yml"
+check "a macOS preview using the release environment fails the graph check" '! graph "$work/preview-env.yml"'
+TOKEN_EXPR="\${{ secrets.APPLE_NOTARY_KEY_ID }}" yq '.jobs.macos-preview.steps[0].env.TOKEN = strenv(TOKEN_EXPR)' "$ci" > "$work/preview-secret.yml"
+check "a macOS preview reading a secret fails the graph check" '! graph "$work/preview-secret.yml"'
+
 # The Linux package version: a tilde before the prerelease so it sorts below its release, and only
 # characters rpmbuild accepts in Version (letters, digits, . _ + ~ ^).
 pkg() { SSM_PRINT_PACKAGE_VERSION=1 bash "$here/../../packaging/linux/build-packages.sh" "$1"; }

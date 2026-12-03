@@ -11,7 +11,12 @@ import json, re, sys
 
 workflow = json.load(sys.stdin)
 jobs = workflow["jobs"]
-PUBLISHING = {"release", "macos", "macos-latest", "windows", "winget", "linux"}
+PUBLISHING = {"release", "macos", "macos-preview", "macos-latest", "windows", "winget", "linux"}
+TAGGED = "needs.version.outputs.tagged == 'true'"
+DEFAULT_BRANCH = "github.event.repository.default_branch"
+SECRET_REFERENCE = re.compile(r"\bsecrets\b", re.I)
+
+
 def needs(name):
     value = jobs[name].get("needs", [])
     return [value] if isinstance(value, str) else value
@@ -65,8 +70,7 @@ else:
         if "version" not in needs(n):
             errors.append(f"{n} does not need version")
         # The tagged expression alone, or narrowed with &&; never widened with ||.
-        gate = "needs.version.outputs.tagged == 'true'"
-        if not (condition == gate or condition.startswith(gate + " && ")) or "||" in condition:
+        if not (condition == TAGGED or condition.startswith(TAGGED + " && ")) or "||" in condition:
             errors.append(f"{n} does not run only on version's tagged output")
         if any(f in condition for f in ("always()", "failure()", "cancelled()")):
             errors.append(f"{n} can run when a job it needs did not succeed")
@@ -79,13 +83,26 @@ else:
         errors.append("macos-package does not run on a macOS runner")
     if not any(full_suite.search(str(step.get("run", ""))) for step in macos.get("steps", [])):
         errors.append("macos-package does not run the full suite (swift test --package-path SSMConnectKit, unfiltered)")
-# The word in any case, anywhere but the publishing jobs: secrets.X, secrets['X'], SECRETS.X,
-# toJSON(secrets), secrets: inherit, and a workflow-level env every job inherits. This reads only
-# ci.yml; what a called workflow or action does is left to review.
+# Stable Apple signing uses the protected environment. The preview publishes its ZIP with the
+# workflow token and has no access to a deployment environment or signing credentials.
+signed = jobs.get("macos", {})
+preview = jobs.get("macos-preview", {})
+if signed.get("environment") != "release":
+    errors.append("the signed macOS job does not use the release environment")
+if " ".join(str(signed.get("if", "")).split()) != f"{TAGGED} && github.ref_name == {DEFAULT_BRANCH}":
+    errors.append("the signed macOS job is not limited to tagged default-branch runs")
+if " ".join(str(preview.get("if", "")).split()) != f"{TAGGED} && github.ref_name != {DEFAULT_BRANCH}":
+    errors.append("the macOS preview job is not limited to tagged non-default-branch runs")
+if "environment" in preview:
+    errors.append("the macOS preview job uses an environment")
+
+# Check ci.yml for secret references, including the workflow-level environment.
 outside = {k: v for k, v in workflow.items() if k != "jobs"}
-outside["jobs"] = {n: j for n, j in jobs.items() if n not in PUBLISHING}
-if re.search(r"\bsecrets\b", json.dumps(outside), re.I):
-    errors.append("a secret is referenced outside the publishing jobs")
+outside["jobs"] = {
+    n: j for n, j in jobs.items() if n not in PUBLISHING or n == "macos-preview"
+}
+if SECRET_REFERENCE.search(json.dumps(outside)):
+    errors.append("a secret is referenced outside the publishing jobs that may use secrets")
 for e in errors:
     print(f"FAIL {e}")
 sys.exit(1 if errors else 0)

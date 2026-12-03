@@ -45,8 +45,22 @@ import Testing
         let first = try BrowserRouting(profile: original, descriptor: descriptor(), mode: .separate, directory: directory)
         let second = try BrowserRouting(profile: changed, descriptor: descriptor(), mode: .separate, directory: directory)
         #expect(try first.fingerprint != second.fingerprint)
+        #expect(descriptor(.chrome).supports(.separate))
         #expect(descriptor(.chrome).supports(.existing) == false)
+        #expect(descriptor(.zen).supports(.separate))
         #expect(descriptor(.zen).supports(.existing))
+        let upgradedChrome = BrowserDescriptor(choice: .chrome, bundleID: "com.google.Chrome",
+                                               applicationURL: URL(fileURLWithPath: "/tmp/TestBrowser.app"),
+                                               executableURL: URL(fileURLWithPath: "/tmp/TestBrowser.app/Contents/MacOS/browser"),
+                                               version: "999.0.0.1")
+        let upgradedZen = BrowserDescriptor(choice: .zen, bundleID: "app.zen-browser.zen",
+                                            applicationURL: URL(fileURLWithPath: "/tmp/TestBrowser.app"),
+                                            executableURL: URL(fileURLWithPath: "/tmp/TestBrowser.app/Contents/MacOS/browser"),
+                                            version: "999.0b")
+        #expect(upgradedChrome.supports(.separate))
+        #expect(upgradedChrome.supports(.existing) == false)
+        #expect(upgradedZen.supports(.separate))
+        #expect(upgradedZen.supports(.existing))
     }
     @Test func persistentSeparateDirectoryAndPendingChange() async throws {
         let root = try temporary()
@@ -294,8 +308,7 @@ import Testing
         profile.webForwards?.proxySuffixes.append(".another.example.com")
         product = .init(choice: product.choice, bundleID: product.bundleID,
             applicationURL: product.applicationURL, executableURL: product.executableURL, version: "999.0")
-        #expect(!product.supports(.existing))
-        #expect(throws: BrowserBootstrapError.self) { try service.preflight(profile: profile) }
+        #expect(product.supports(.existing))
         try service.restore(profile: profile)
         #expect(try ProxyPreference.parse(String(contentsOf: prefs, encoding: .utf8)) == ["network.proxy.type": .integer(0)])
     }

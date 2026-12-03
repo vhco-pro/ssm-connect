@@ -73,14 +73,9 @@ so nothing changes unless you opt in.
 brew install --cask vhco-pro/tap/ssm-connect
 ```
 
-The app is **ad-hoc signed (not notarized)**, so on first launch macOS Gatekeeper will block it.
-Approve it once with either:
-
-```bash
-xattr -dr com.apple.quarantine "/Applications/SSMConnect.app"
-```
-
-…or right-click **SSMConnect.app** in Finder → **Open**. Updates ship through `brew upgrade`.
+Stable macOS releases are **Developer ID signed and notarized** by VH & Co. Update with
+`brew upgrade`. macOS prereleases built from labelled pull requests use ad-hoc signing and may
+require approval in **System Settings > Privacy & Security** on first launch.
 
 ### Windows 11
 
@@ -233,10 +228,9 @@ profile folder, a closed browser and explicit proxy-setup confirmation. It keeps
 logins in place without reading or importing them. **Restore Browser Settings** restores only
 owned proxy values and refuses later user/extension/policy changes; close Zen first.
 
-The verified preview matrix is Chrome **158.0.8127.37** (Separate Browser) and Zen **1.24.3b**
-(both modes). Other versions/products are unavailable until verified. Chrome existing-profile
-setup requires a separately approved extension and is not implemented. Shared Chromium/Firefox
-backends do not automatically enable Edge/Firefox or untested forks.
+On macOS, managed browser routing supports Chrome in Separate Browser mode and Zen in both modes
+across installed versions. On Windows and Linux, managed browser routing supports Chrome in
+Separate Browser mode.
 
 **Advanced > Copy PAC URL / Reveal PAC File** remains available for manual browser setup.
 Only configured suffixes use SOCKS with workstation-side DNS; public sites stay direct. Retained
@@ -384,8 +378,10 @@ version; on a branch whose open pull request has the `release:preview` label it 
 any other run only calculates the version. When a run tags, the same run creates the GitHub Release
 and separate jobs build and upload each platform's assets:
 
-- **macOS:** `scripts/release.sh` builds `SSMConnect-<version>.zip` and its SHA-256. After the
-  upload, the newest release that has a macOS ZIP is marked as the latest release.
+- **macOS:** `scripts/release.sh` builds `SSMConnect-<version>.zip` and its SHA-256. The stable
+  job signs and notarizes the app through the `release` environment on `main`. The preview job
+  uses ad-hoc signing. After a stable upload, the newest stable release with a macOS ZIP is marked
+  as the latest release.
 - **Windows:** `packaging/windows/Build-Release.ps1` builds the per-user
   `SSMConnect-<version>-x64.msi`, its SHA-256 and the WinGet manifest for `VHCo.SSMConnect`.
   `packaging/windows/Test-Package.ps1` inspects and installs the MSI before upload.
@@ -409,14 +405,11 @@ release version + sha256 via a scheduled workflow in that tap (no manual cask ed
 secret of the `winget` environment, which only `main` can deploy to; without the secret the
 manifest stays a run artifact for a manual submission.
 
-### Notarization (upgrade path)
+### macOS signing
 
-Current macOS builds are ad-hoc signed and not notarized. The
-[trusted-distribution specification](docs/specs/macos-trusted-distribution.spec.md) defines the
-organization Developer ID signing, Hardened Runtime, notarization, stapling and CI credential
-requirements. Implementation is pending organization enrollment. The final stapled archive must
-pass distribution assessment and match Homebrew's checksum before normal-install guidance changes.
-Signing does not itself implement editor-lease renewal or same-workspace upgrade recovery.
+Local builds use ad-hoc signing by default. See the
+[trusted-distribution specification](docs/specs/macos-trusted-distribution.spec.md) for the stable
+release's signing, notarization and verification requirements.
 
 ## License
 

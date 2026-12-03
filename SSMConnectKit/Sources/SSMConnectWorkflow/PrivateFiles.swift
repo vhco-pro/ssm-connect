@@ -5,7 +5,7 @@ package enum BrowserBootstrapError: LocalizedError {
     case unavailable, chooseMode, chooseProfile, conflict, closeBrowser, pendingChanges, launchFailed, interruptedSetup
     package var errorDescription: String? {
         switch self {
-        case .unavailable: "This browser/mode is not verified. Choose Chrome (Separate Browser) or Zen, or use Advanced manual setup."
+        case .unavailable: "This browser/mode is not supported. Choose Chrome (Separate Browser) or Zen, or use Advanced manual setup."
         case .chooseMode: "Choose Use My Browser or Separate Browser in Settings."
         case .chooseProfile: "Select the existing Zen profile folder in Settings."
         case .conflict: "Browser proxy settings, policy or ownership conflict. Nothing was replaced. Use Separate Browser or resolve the conflict first."
