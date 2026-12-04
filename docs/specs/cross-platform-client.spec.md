@@ -1505,7 +1505,6 @@ None.
 | 2026-11-25 | R-61 | implementation | `11ad57a` | claude-opus-5-5 | procedural | AC-31 met; AC-11 to AC-30 residualised on #40; two nits (Claude reviewer, owner's routing) |
 | 2026-12-04 | R-62 | spec | `c701a5b` | gpt-6.1-sol | procedural | One blocking finding on the documented browser version policy and three nits |
 | 2026-12-04 | R-63 | spec | `5123f4c` | gpt-6.1-sol | procedural | One blocking finding on the plugin credential handoff and one should-fix on concurrent settings writes |
-
 | 2026-12-04 | R-64 | spec | `02664d2` | gpt-6.1-sol | procedural | Blocking findings on lifecycle state and attached-file permissions. One should-fix and one nit |
 
 ### R-1
