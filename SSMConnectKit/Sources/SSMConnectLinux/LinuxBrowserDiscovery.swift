@@ -10,7 +10,7 @@ package struct LinuxBrowser: Equatable, Sendable {
     package let version: String
 }
 
-/// Chrome and Zen discovery on Linux. As on macOS and Windows, each product and mode is supported
+/// Chrome and Zen discovery on Linux. As on Windows, each product and mode is supported
 /// only at the exact version its native Linux tests passed on (`pinnedVersions`); any other
 /// version, and any other product or packaging (Flatpak and Snap builds start through their own
 /// launchers), is unavailable. Chrome supports Separate Browser; Zen supports both modes.
@@ -71,8 +71,9 @@ package struct LinuxBrowserDiscovery: Sendable {
 
     /// The installed, pinned browser for a profile's choice and mode, or nil when unavailable.
     package func supported(_ choice: ManagedBrowserChoice, mode: BrowserMode) -> LinuxBrowser? {
-        guard choice == .zen || (choice == .chrome && mode == .separate) else { return nil }
-        return installedSupported().first { $0.choice == choice }
+        let selected = choice == .automatic ? .chrome : choice
+        guard selected == .zen || (selected == .chrome && mode == .separate) else { return nil }
+        return installedSupported().first { $0.choice == selected }
     }
 
     /// The four-part version in `chrome --version` output, such as "Google Chrome 131.0.6778.85".

@@ -158,7 +158,7 @@ Saving a connected profile stages the changes; the established desktop target an
 authorization remain intact until explicit Reconnect or Disconnect. Automatic wake recovery
 does not silently adopt the new target.
 
-Windows parity and real expiry/revocation/native-UI acceptance remain unverified.
+The remaining native acceptance scenarios are tracked in [issue #40](https://github.com/vhco-pro/ssm-connect/issues/40).
 Editor access has an independent, finite 24-hour local lease. The still-running owner attempts
 silent renewal five minutes before expiry after verifying the same running workstation and user.
 Successful renewal keeps the key/generation and existing windows unchanged; it does not launch

@@ -65,9 +65,10 @@ package final class EditorRecoveryStore {
         try save(document)
     }
 
-    package func forgetAll() { store.set(nil, forKey: Self.key) }
+    package func forgetAll() throws { try store.setValues([Self.key: nil]) }
 
     private func read() throws -> Document {
+        try store.requireReadable()
         guard let data = store.data(forKey: Self.key) else { return Document() }
         guard data.count <= 256 * 1024 else { throw RemoteSSHError.invalidRecoveryState }
         do {
@@ -80,7 +81,7 @@ package final class EditorRecoveryStore {
     private func save(_ document: Document) throws {
         let data = try JSONEncoder().encode(document)
         guard data.count <= 256 * 1024 else { throw RemoteSSHError.invalidRecoveryState }
-        store.set(data, forKey: Self.key)
+        try store.setValues([Self.key: data])
     }
 }
 

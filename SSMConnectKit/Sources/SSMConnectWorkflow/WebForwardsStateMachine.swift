@@ -188,12 +188,6 @@ public final class WebForwardsStateMachine {
     }
 
     private func run(initialRecovery: Bool) async {
-        // Capability preflight (AC-25): before any AWS call, key, process or PAC write.
-        if let missing = tunnel.unavailableCapabilities().first {
-            state = .error
-            errorMessage = CapabilityError.missing(missing).errorDescription
-            return
-        }
         var reconnecting = false
         var recovering = initialRecovery
         var readinessWait = false
@@ -252,6 +246,7 @@ public final class WebForwardsStateMachine {
                     continue
                 }
                 let terminal = error is EC2Error || error is RemoteSSHError || error is AuthError
+                    || error is InstallationChange || error is CapabilityError
                     || platform.isRejectedAuthorization(error)
                     || platform.isPermissionDenied(error)
                     || (auth as? AuthorizationSession)?.status == .signInRequired
@@ -269,6 +264,8 @@ public final class WebForwardsStateMachine {
     }
 
     private func establish(recovering: Bool) async throws {
+        // Check the installed dependencies before AWS or local writes, including on retries.
+        try tunnel.preflight()
         guard profile.isConfigured, let configuration = profile.webForwards,
               configuration.enabled else {
             throw WebForwardsError.invalidConfiguration("Configure the workstation and enable web forwards in Settings.")

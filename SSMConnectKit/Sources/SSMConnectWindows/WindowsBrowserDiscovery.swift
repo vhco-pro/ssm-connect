@@ -10,7 +10,7 @@ package struct WindowsBrowser: Equatable, Sendable {
     package let version: String
 }
 
-/// Chrome and Zen discovery on Windows. As on macOS, each product and mode is supported only at
+/// Chrome and Zen discovery on Windows. Each product and mode is supported only at
 /// the exact version its native Windows tests passed on (`pinnedVersions`); any other version,
 /// and any other product, is unavailable. Chrome supports Separate Browser; Zen supports both
 /// Separate Browser and Use My Browser.
@@ -59,8 +59,9 @@ package struct WindowsBrowserDiscovery: Sendable {
 
     /// The installed, pinned browser for a profile's choice and mode, or nil when unavailable.
     package func supported(_ choice: ManagedBrowserChoice, mode: BrowserMode) -> WindowsBrowser? {
-        guard choice == .zen || (choice == .chrome && mode == .separate) else { return nil }
-        return installedSupported().first { $0.choice == choice }
+        let selected = choice == .automatic ? .chrome : choice
+        guard selected == .zen || (selected == .chrome && mode == .separate) else { return nil }
+        return installedSupported().first { $0.choice == selected }
     }
 
     /// Chrome keeps each version in a folder named after it beside chrome.exe; the highest one

@@ -34,6 +34,12 @@ package struct ProcessSSHTunnel: SSHTunnelProviding {
         return missing
     }
 
+    package func preflight() throws {
+        if let missing = unavailableCapabilities().first { throw CapabilityError.missing(missing) }
+        guard let plugin = pluginPath() else { throw CapabilityError.missing(.sessionManagerPlugin) }
+        try verify(plugin)
+    }
+
     package func start(session: SSMSessionResponse, region: String, instanceId: String, user: String,
                        keyPath: String, configuration: WebForwardsConfiguration) async throws -> TunnelHandle {
         guard let ssh = sshPath(), let plugin = pluginPath() else { throw WebForwardsError.sshNotReady }

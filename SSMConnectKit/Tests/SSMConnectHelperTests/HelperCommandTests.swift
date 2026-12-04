@@ -135,6 +135,8 @@ struct HelperCommandTests {
                         isRejectedAuthorization: @escaping @Sendable (any Error) -> Bool = { _ in false },
                         profileFiles: (any ProfileFileAccessing)? = nil,
                         tunnelProvider: (any TunnelProvider)? = nil,
+                        sshProvider: (any SSHTunnelProviding)? = nil,
+                        keyValues: any KeyValueStoring = InMemoryKeyValueStore(),
                         agentLocalPort: @escaping @Sendable (Int) throws -> Int = { $0 }) async throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("helper-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -162,11 +164,11 @@ struct HelperCommandTests {
         #endif
         let services = HelperServices(
             platform: platform, auth: auth, ec2: ec2, ssm: ssm, secrets: MockSecretsService(),
-            instanceConnect: Connect(), tunnel: tunnelProvider ?? tunnel, sshTunnel: ssh, keyGenerator: Keys(),
+            instanceConnect: Connect(), tunnel: tunnelProvider ?? tunnel, sshTunnel: sshProvider ?? ssh, keyGenerator: Keys(),
             dcv: ShellDCVLauncher(requests: requests, directory: root, viewerInstalled: { true },
                                   writePrivate: { data, url in try data.write(to: url) }, cleanupDelay: dcvCleanupDelay,
                                   now: dcvNow),
-            readiness: readiness, tunnelListener: Listening(), instanceIds: InstanceIds(), keyValues: InMemoryKeyValueStore(),
+            readiness: readiness, tunnelListener: Listening(), instanceIds: InstanceIds(), keyValues: keyValues,
             profileFiles: profileFiles ?? Files(snapshot: files), pasteboard: Board(), notifier: SilentNotificationService(),
             writePAC: { _, _ in root.appendingPathComponent("proxy.pac") },
             editor: .init(root: root.appendingPathComponent("access"), sshConfig: root.appendingPathComponent("ssh/config"),
@@ -196,6 +198,79 @@ struct HelperCommandTests {
     }
 
     // MARK: Profiles
+
+    @Test("An unreadable settings file is not replaced when saving a profile")
+    func unreadableSettingsRefuseUpdates() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("settings.json")
+        let previous = Data("invalid settings JSON".utf8)
+        try previous.write(to: url)
+        let store = FileKeyValueStore(url: url, write: { data, url in try data.write(to: url, options: .atomic) })
+        let f = try await Self.fixture(keyValues: store)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let profile = String(decoding: try JSONEncoder().encode(Self.configured()), as: UTF8.self)
+        await Self.run(f, "save", "saveProfile", ["profile": profile])
+        guard case let .failed(error) = f.outbox.result("save") else { Issue.record("Save did not fail"); return }
+        #expect(error.message == LocalStateError.unreadable.localizedDescription)
+        #expect(f.runtime.profiles.profiles.isEmpty)
+        #expect(try Data(contentsOf: url) == previous)
+    }
+
+    @Test("A failed settings write leaves the prior profile on disk and in use and can be retried")
+    func settingsWriteFailureRollsBackProfile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("settings.json")
+        var failWrites = false
+        let store = FileKeyValueStore(url: url, write: { data, url in
+            if failWrites { throw CocoaError(.fileWriteNoPermission) }
+            try data.write(to: url, options: .atomic)
+        })
+        let f = try await Self.fixture(keyValues: store)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let saved = Self.configured()
+        try await Self.save(f, saved)
+        let previous = try Data(contentsOf: url)
+        var edited = saved
+        edited.name = "Renamed workstation"
+        let profile = String(decoding: try JSONEncoder().encode(edited), as: UTF8.self)
+        failWrites = true
+        await Self.run(f, "fail", "saveProfile", ["profile": profile])
+        guard case let .failed(error) = f.outbox.result("fail") else { Issue.record("Save did not fail"); return }
+        #expect(error.code == "settingsWriteFailed")
+        #expect(f.runtime.profiles.activeProfile.name == saved.name)
+        #expect(try Data(contentsOf: url) == previous)
+        failWrites = false
+        await Self.run(f, "retry", "saveProfile", ["profile": profile])
+        guard case .completed = f.outbox.result("retry") else { Issue.record("Retry did not complete"); return }
+        #expect(f.runtime.profiles.profiles.map(\.name) == [edited.name])
+        let reopened = FileKeyValueStore(url: url, write: { _, _ in })
+        let profiles = try #require(reopened.data(forKey: "ssmconnect.profiles.v1"))
+        #expect(try JSONDecoder().decode([ConnectionProfile].self, from: profiles).map(\.name) == [edited.name])
+    }
+
+    @Test("Desktop and web forwards refuse a replaced plugin before requesting AWS authorization")
+    func replacedPluginRefusesConnectionBeforeAuthorization() async throws {
+        let (path, ran) = try InstallationCheckLaunchTests.plugin()
+        defer { try? FileManager.default.removeItem(at: ran.deletingLastPathComponent()) }
+        let installation = InstallationCheck(pluginSHA256: String(repeating: "0", count: 64))
+        let desktop = ProcessTunnelProvider(pluginPath: { path }, verify: { try installation.plugin(at: $0) })
+        let web = ProcessSSHTunnel(sshPath: { path }, pluginPath: { path }, style: .current,
+                                   verify: { try installation.plugin(at: $0) })
+        let f = try await Self.fixture(tunnelProvider: desktop, sshProvider: web)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await Self.save(f, Self.configured(webForwards: true))
+        await Self.run(f, "connect", "connect")
+        await Self.run(f, "web", "startWebForwards")
+        #expect(f.runtime.connection.errorMessage == InstallationChange.updated.localizedDescription)
+        #expect(f.runtime.web.errorMessage == InstallationChange.updated.localizedDescription)
+        #expect(f.auth.authenticateCallCount == 0 && f.auth.refreshCallCount == 0)
+        #expect(f.ec2.resolveCount == 0)
+        #expect(!FileManager.default.fileExists(atPath: ran.path))
+    }
 
     @Test("Profiles are saved, listed, activated and imported through commands")
     func profiles() async throws {

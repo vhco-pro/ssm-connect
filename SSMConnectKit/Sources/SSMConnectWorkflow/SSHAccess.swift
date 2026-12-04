@@ -21,8 +21,15 @@ package enum WebForwardsError: LocalizedError {
 package protocol SSHTunnelProviding: Sendable {
     /// The capabilities this tunnel needs that are missing (the plugin it proxies through, OpenSSH).
     func unavailableCapabilities() -> [Capability]
+    func preflight() throws
     func start(session: SSMSessionResponse, region: String, instanceId: String, user: String,
                keyPath: String, configuration: WebForwardsConfiguration) async throws -> TunnelHandle
+}
+
+extension SSHTunnelProviding {
+    package func preflight() throws {
+        if let missing = unavailableCapabilities().first { throw CapabilityError.missing(missing) }
+    }
 }
 
 package final class SSHKeyMaterial: @unchecked Sendable {

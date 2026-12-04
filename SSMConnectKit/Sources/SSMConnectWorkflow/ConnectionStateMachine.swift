@@ -277,7 +277,7 @@ public final class ConnectionStateMachine {
         do {
             // 0. Capability preflight (AC-25): the plugin carries every connection, so refuse
             //    before any AWS call, process launch or configuration write when it is missing.
-            guard tunnel.checkAvailability() == .available else { throw CapabilityError.missing(.sessionManagerPlugin) }
+            try tunnel.preflight()
 
             //    Then validate the profile's regions before any SDK call. A bad region
             //    (empty, whitespace, or malformed) would otherwise reach the AWS SDK's endpoint

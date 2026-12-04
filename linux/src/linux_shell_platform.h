@@ -13,7 +13,7 @@ namespace ssmconnect {
 class LinuxShellPlatform : public ShellPlatform {
 public:
     LinuxShellPlatform(std::function<void(const QString &, const QString &)> notify,
-                       std::function<void(const QString &, const QString &)> showError, int clipboardClearSeconds = 30);
+                       std::function<void(const QString &, const QString &)> showError);
 
     QString dcvViewerPath() const override;
     void openUrl(const QString &url) override;
@@ -21,7 +21,7 @@ public:
     /// forward's page (http to a loopback address).
     static bool opens(const QString &url);
     void start(const QString &path, const QStringList &arguments) override;
-    void setClipboard(const QString &text) override;
+    void setClipboard(const QString &text, int clearSeconds) override;
     void notify(const QString &title, const QString &body) override;
     void showError(const QString &action, const QString &message) override;
     QString chooseProfileFile() override;
@@ -34,7 +34,6 @@ public:
 private:
     std::function<void(const QString &, const QString &)> notify_;
     std::function<void(const QString &, const QString &)> showError_;
-    int clipboardClearSeconds_;
 };
 
 } // namespace ssmconnect

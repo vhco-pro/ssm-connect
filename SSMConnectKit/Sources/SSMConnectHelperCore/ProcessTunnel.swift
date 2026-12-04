@@ -27,6 +27,13 @@ package struct ProcessTunnelProvider: TunnelProvider {
         return FileManager.default.fileExists(atPath: path) ? .available : .pluginMissing(path: path)
     }
 
+    package func preflight() throws {
+        guard let path = pluginPath(), FileManager.default.fileExists(atPath: path) else {
+            throw CapabilityError.missing(.sessionManagerPlugin)
+        }
+        try verify(path)
+    }
+
     package func startTunnel(session: SSMSessionResponse, region: String, instanceId: String,
                              localPort: Int, remotePort: Int) async throws -> TunnelHandle {
         guard let path = pluginPath(), FileManager.default.fileExists(atPath: path) else {

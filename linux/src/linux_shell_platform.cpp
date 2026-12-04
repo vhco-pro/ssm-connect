@@ -18,12 +18,13 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
+#include <limits>
 
 namespace ssmconnect {
 
 LinuxShellPlatform::LinuxShellPlatform(std::function<void(const QString &, const QString &)> notify,
-                                       std::function<void(const QString &, const QString &)> showError, int clipboardClearSeconds)
-    : notify_(std::move(notify)), showError_(std::move(showError)), clipboardClearSeconds_(clipboardClearSeconds) {}
+                                       std::function<void(const QString &, const QString &)> showError)
+    : notify_(std::move(notify)), showError_(std::move(showError)) {}
 
 QString LinuxShellPlatform::dcvViewerPath() const {
     return QStandardPaths::findExecutable(QStringLiteral("dcvviewer"));
@@ -48,11 +49,13 @@ void LinuxShellPlatform::start(const QString &path, const QStringList &arguments
     if (UserApplications::launch(path, arguments).pid == 0) showError_(QStringLiteral("SSM Connect"), "Could not start " + path + ".");
 }
 
-void LinuxShellPlatform::setClipboard(const QString &text) {
+void LinuxShellPlatform::setClipboard(const QString &text, int clearSeconds) {
     QClipboard *clipboard = QGuiApplication::clipboard();
     clipboard->setText(text);
     // The password leaves the clipboard after a while, unless the user copied something else.
-    QTimer::singleShot(clipboardClearSeconds_ * 1000, clipboard, [clipboard, text] {
+    if (clearSeconds == 0) return;
+    const int milliseconds = static_cast<int>(qMin<qint64>(qint64(clearSeconds) * 1000, std::numeric_limits<int>::max()));
+    QTimer::singleShot(milliseconds, clipboard, [clipboard, text] {
         if (clipboard->text() == text) clipboard->clear();
     });
 }

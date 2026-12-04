@@ -18,6 +18,13 @@ package protocol TunnelProvider: Sendable {
 
     /// Whether the provider's dependencies (e.g. the bundled plugin binary) are available.
     func checkAvailability() -> TunnelProviderStatus
+    func preflight() throws
+}
+
+extension TunnelProvider {
+    package func preflight() throws {
+        guard checkAvailability() == .available else { throw CapabilityError.missing(.sessionManagerPlugin) }
+    }
 }
 
 /// A live tunnel: monitor `isActive`, observe drops via `onDisconnect`, and `terminate()` to tear down.

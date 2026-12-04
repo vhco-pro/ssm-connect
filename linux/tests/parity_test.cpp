@@ -30,7 +30,7 @@ public:
     QString dcvViewerPath() const override { return QStringLiteral("/usr/bin/dcvviewer"); }
     void openUrl(const QString &url) override { calls << "open " + url; }
     void start(const QString &path, const QStringList &arguments) override { calls << "start " + path + ' ' + arguments.join(' '); }
-    void setClipboard(const QString &text) override { calls << "clipboard " + text; }
+    void setClipboard(const QString &text, int) override { calls << "clipboard " + text; }
     void notify(const QString &title, const QString &) override { calls << "notify " + title; }
     void showError(const QString &action, const QString &message) override { calls << QStringLiteral("error %1: %2").arg(action, message); }
     bool confirm(const QString &title, const QString &) override {

@@ -18,6 +18,7 @@
 #include <functional>
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QDBusMessage>
 #include <QDir>
 #include <QFile>
@@ -45,7 +46,7 @@ public:
     void start(const QString &path, const QStringList &arguments) override {
         calls << QStringLiteral("start %1 %2").arg(QFileInfo(path).fileName(), arguments.join(' '));
     }
-    void setClipboard(const QString &text) override { calls << "clipboard " + text; }
+    void setClipboard(const QString &text, int) override { calls << "clipboard " + text; }
     void reveal(const QString &path) override { calls << "reveal " + path; }
     QString lastBody;
     void notify(const QString &title, const QString &body) override {
@@ -377,6 +378,46 @@ private slots:
                                               "start dcvviewer /run/user/1000/ws.dcv", "start chrome --user-data-dir=/s/p --proxy-pac-url=data:x",
                                               "clipboard password", "notify Connected", "reveal /home/m/.config/ssm-connect/proxy.pac"}));
         QTRY_COMPARE(controller.states().value("desktop").toString(), QStringLiteral("Connected"));
+    }
+
+    void clipboardFollowsSavedSettings() {
+        ManualClock clock;
+        FakeSpawner spawner;
+        int seconds = 0;
+        spawner.configure = [&seconds](FakeHelper &helper) {
+            helper.onCommand = [&seconds](const QString &name) {
+                if (name == "listProfiles") {
+                    return completed({{"profiles", "[]"},
+                                      {"settings", QStringLiteral(R"({"clipboardAutoClearSeconds":"%1"})").arg(seconds)}});
+                }
+                return completed();
+            };
+        };
+        HelperHost host(spawner, Build, limits(), clock);
+        LinuxShellPlatform platform([](const QString &, const QString &) {}, [](const QString &, const QString &) {});
+        ShellController controller(host, platform);
+        host.start();
+        QTRY_COMPARE(controller.settings().value("clipboardAutoClearSeconds").toString(), QStringLiteral("0"));
+        FakeHelper &helper = *spawner.started[0];
+        QClipboard *clipboard = QApplication::clipboard();
+        emitEvent(helper, "shell", "setClipboard", {{"text", "keeps its value"}});
+        QTRY_COMPARE(clipboard->text(), QStringLiteral("keeps its value"));
+        QTest::qWait(1100);
+        QCOMPARE(clipboard->text(), QStringLiteral("keeps its value"));
+
+        seconds = 1;
+        controller.reloadProfiles();
+        QTRY_COMPARE(controller.settings().value("clipboardAutoClearSeconds").toString(), QStringLiteral("1"));
+        emitEvent(helper, "shell", "setClipboard", {{"text", "clears after a second"}});
+        QTRY_COMPARE(clipboard->text(), QStringLiteral("clears after a second"));
+        QTRY_VERIFY(clipboard->text().isEmpty());
+
+        emitEvent(helper, "shell", "setClipboard", {{"text", "will be replaced"}});
+        QTRY_COMPARE(clipboard->text(), QStringLiteral("will be replaced"));
+        clipboard->setText(QStringLiteral("other content"));
+        QTest::qWait(1100);
+        QCOMPARE(clipboard->text(), QStringLiteral("other content"));
+        clipboard->clear();
     }
 
     // The sign-in page and documentation are https; Open <forward> opens the forward's local page

@@ -124,7 +124,7 @@ import Observation
 
     package func restoreSetup() throws {
         guard setup.isInstalled else { throw RemoteSSHError.configurationConflict }
-        recoveryStore.forgetAll()
+        try recoveryStore.forgetAll()
         stopAll()
         try setup.restore()
     }

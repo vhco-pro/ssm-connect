@@ -270,6 +270,7 @@ package struct HelperServices {
     /// The profiles, the active one, and each attached file with whether it changed outside SSM
     /// Connect or cannot be read.
     private func listProfiles() throws -> [String: String] {
+        try services.keyValues.requireReadable()
         profiles.refreshAttachedFiles()
         let data = try JSONEncoder().encode(profiles.profiles)
         let files = profiles.attachments.sorted { $0.key.uuidString < $1.key.uuidString }.map { id, attachment in
@@ -302,9 +303,12 @@ package struct HelperServices {
                     throw HelperError(code: "invalidProfile", message: error.localizedDescription)
                 }
             }
-        } else if !profiles.updateProfile(profile) {
+        } else if profiles.profiles.contains(where: { $0.id == profile.id }) {
+            profiles.updateProfile(profile)
+        } else {
             profiles.addProfile(profile)
         }
+        try requireProfileSaved()
         apply()
         return ["id": profile.id.uuidString]
     }
@@ -326,6 +330,7 @@ package struct HelperServices {
             throw HelperError(code: "unknownProfile", message: "That profile does not exist.")
         }
         profiles.setActiveProfile(id)
+        try requireProfileSaved()
         apply()
         return ["id": id.uuidString]
     }
@@ -569,6 +574,7 @@ package struct HelperServices {
             throw HelperError(code: "lastProfile", message: "The last profile cannot be deleted.")
         }
         profiles.deleteProfile(id)
+        try requireProfileSaved()
         apply()
         return ["id": id.uuidString, "active": profiles.activeProfileID?.uuidString ?? ""]
     }
@@ -646,6 +652,7 @@ package struct HelperServices {
     private func detachProfile(_ arguments: [String: String]) throws -> [String: String] {
         let id = try profileID(arguments)
         profiles.detachFile(id)
+        try requireProfileSaved()
         return ["id": id.uuidString]
     }
 
@@ -667,8 +674,15 @@ package struct HelperServices {
             settings.clipboardAutoClearSeconds = seconds
         }
         profiles.settings = settings
+        try requireProfileSaved()
         apply()
         return Self.settingsFields(settings)
+    }
+
+    private func requireProfileSaved() throws {
+        if let failure = profiles.storageFailure {
+            throw HelperError(code: "settingsWriteFailed", message: failure.localizedDescription)
+        }
     }
 
     /// Hands the active profile to the workflows; a connected workflow stages it as today.

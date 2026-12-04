@@ -215,6 +215,8 @@ struct WindowsAdapterTests {
 
         let pinned = WindowsBrowserDiscovery(environment: environment, pinned: [.chrome: ["131.0.6778.86"], .zen: ["1.23.1b"]])
         #expect(pinned.supported(.chrome, mode: .separate)?.version == "131.0.6778.86")
+        #expect(pinned.supported(.automatic, mode: .separate)?.choice == .chrome)
+        #expect(pinned.supported(.automatic, mode: .existing) == nil)
         #expect(pinned.supported(.chrome, mode: .existing) == nil)
         #expect(pinned.supported(.zen, mode: .existing)?.version == "1.23.1b")
         let otherVersion = WindowsBrowserDiscovery(environment: environment, pinned: [.zen: ["1.24.0"]])

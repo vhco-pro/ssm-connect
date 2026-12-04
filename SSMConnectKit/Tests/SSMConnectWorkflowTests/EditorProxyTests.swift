@@ -118,6 +118,19 @@ struct EditorProxyTests {
         #expect(status != Int32.min)
     }
 
+    @Test("A replaced plugin is refused before authorizing an editor channel")
+    func replacedPlugin() async throws {
+        let calls = Calls()
+        let (path, _) = try Self.lease()
+        defer { try? FileManager.default.removeItem(at: URL(fileURLWithPath: path).deletingLastPathComponent()) }
+        var proxy = Self.proxy(calls)
+        proxy.installation = InstallationCheck(pluginSHA256: String(repeating: "0", count: 64))
+        await #expect(throws: InstallationChange.updated) {
+            _ = try await proxy.run(configurationPath: path)
+        }
+        #expect(calls.all.isEmpty)
+    }
+
     @Test("The update refusal tells VS Code to restart SSM Connect")
     func messages() {
         #expect(EditorProxy.failureMessage(for: RemoteSSHError.updated, isRejectedAuthorization: { _ in false })

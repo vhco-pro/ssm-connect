@@ -12,6 +12,16 @@ package protocol KeyValueStoring: AnyObject {
     func data(forKey key: String) -> Data?
     func string(forKey key: String) -> String?
     func set(_ value: Any?, forKey key: String)
+    func requireReadable() throws
+    func setValues(_ values: [String: Any?]) throws
+}
+
+extension KeyValueStoring {
+    package func requireReadable() throws {}
+
+    package func setValues(_ values: [String: Any?]) throws {
+        for (key, value) in values { set(value, forKey: key) }
+    }
 }
 
 extension UserDefaults: KeyValueStoring {}

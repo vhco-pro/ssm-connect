@@ -69,6 +69,7 @@ package struct EditorProxy {
     /// Runs the proxy for VS Code and returns the plugin's exit status.
     package func run(configurationPath: String) async throws -> Int32 {
         let lease = try admit(configurationPath: configurationPath)
+        try installation.plugin(at: lease.pluginPath)
         let leaseURL = URL(fileURLWithPath: configurationPath)
         let session: SSMSessionResponse
         do { session = try await authorizeChannel(lease) }

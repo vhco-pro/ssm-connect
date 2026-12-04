@@ -15,8 +15,13 @@ public final class ProfileStore {
     package private(set) var profiles: [ConnectionProfile]
     package var activeProfileID: UUID?
     public var settings: AppSettings {
-        didSet { save() }
+        get { storedSettings }
+        set {
+            storedSettings = newValue
+            try? save()
+        }
     }
+    private var storedSettings: AppSettings
 
     private let defaults: any KeyValueStoring
     private let fallbackProfile = ConnectionProfile.template
@@ -30,9 +35,18 @@ public final class ProfileStore {
     package private(set) var pendingFiles: [UUID: ProfileFileSnapshot] = [:]
     package private(set) var fileErrors: [UUID: String] = [:]
     package private(set) var operationError: String?
+    package private(set) var storageFailure: LocalStateError?
     public var configurationDidChange: ((ConnectionProfile, AppSettings) -> Void)?
     private var fileMonitor: Task<Void, Never>?
     private let files: ProfileFileAccessing
+    private struct SavedState {
+        var profiles: [ConnectionProfile]
+        var active: UUID?
+        var settings: AppSettings
+        var documents: [UUID: PortableProfileDocument]
+        var attachments: [UUID: ProfileAttachment]
+    }
+    private var savedState: SavedState?
 
 
     /// Designated initializer. Takes the storage seam so tests can stay off disk entirely.
@@ -40,7 +54,7 @@ public final class ProfileStore {
         self.files = files
         self.defaults = store
         self.profiles = Self.decode([ConnectionProfile].self, from: store, key: Self.profilesKey) ?? []
-        self.settings = Self.decode(AppSettings.self, from: store, key: Self.settingsKey) ?? .default
+        self.storedSettings = Self.decode(AppSettings.self, from: store, key: Self.settingsKey) ?? .default
         if let raw = store.string(forKey: Self.activeKey) {
             self.activeProfileID = UUID(uuidString: raw)
         }
@@ -56,6 +70,7 @@ public final class ProfileStore {
         } catch {
             operationError = "Saved profile attachments could not be loaded. Existing local profiles were retained."
         }
+        savedState = currentState
         AppQuitHandler.shared.register { [weak self] in self?.fileMonitor?.cancel() }
     }
 
@@ -76,16 +91,19 @@ public final class ProfileStore {
     package func setActiveProfile(_ id: UUID) {
         guard profiles.contains(where: { $0.id == id }) else { return }
         activeProfileID = id
-        defaults.set(id.uuidString, forKey: Self.activeKey)
-        configurationDidChange?(activeProfile, settings)
+        try? save()
     }
 
     // MARK: CRUD
 
     package func addProfile(_ profile: ConnectionProfile) {
+        appendProfile(profile)
+        try? save()
+    }
+
+    private func appendProfile(_ profile: ConnectionProfile) {
         profiles.append(profile)
-        if activeProfileID == nil { setActiveProfile(profile.id) }
-        save()
+        if activeProfileID == nil { activeProfileID = profile.id }
     }
 
     @discardableResult
@@ -99,8 +117,8 @@ public final class ProfileStore {
             return false
         }
         profiles[index] = profile
-        save()
-        return true
+        do { try save(); return true }
+        catch { return false }
     }
 
     /// Duplicate a profile (new id, " Copy" suffix) and return the copy.
@@ -115,7 +133,8 @@ public final class ProfileStore {
             catch { operationError = error.localizedDescription; return nil }
         }
         profiles.append(copy)
-        save()
+        do { try save() }
+        catch { return nil }
         return copy
     }
 
@@ -127,9 +146,8 @@ public final class ProfileStore {
         profiles.removeAll { $0.id == id }
         if activeProfileID == id {
             activeProfileID = profiles.first?.id
-            defaults.set(activeProfileID?.uuidString, forKey: Self.activeKey)
         }
-        save()
+        try? save()
     }
 
     // MARK: Import from ~/.aws/config (F-18)
@@ -144,14 +162,37 @@ public final class ProfileStore {
 
     // MARK: Persistence
 
-    private func save() {
-        Self.encode(profiles, to: defaults, key: Self.profilesKey)
-        Self.encode(settings, to: defaults, key: Self.settingsKey)
+    private var currentState: SavedState {
+        SavedState(profiles: profiles, active: activeProfileID, settings: storedSettings, documents: documents, attachments: attachments)
+    }
+
+    private func save() throws {
+        let encoder = JSONEncoder()
         do {
-            defaults.set(try JSONEncoder().encode(documents), forKey: Self.documentsKey)
-            defaults.set(try JSONEncoder().encode(attachments), forKey: Self.attachmentsKey)
-        } catch { operationError = "The profile attachment metadata could not be saved." }
-        defaults.set(activeProfileID?.uuidString, forKey: Self.activeKey)
+            try defaults.setValues([
+                Self.profilesKey: encoder.encode(profiles),
+                Self.settingsKey: encoder.encode(storedSettings),
+                Self.documentsKey: encoder.encode(documents),
+                Self.attachmentsKey: encoder.encode(attachments),
+                Self.activeKey: activeProfileID?.uuidString,
+            ])
+        } catch {
+            if let savedState {
+                profiles = savedState.profiles
+                activeProfileID = savedState.active
+                storedSettings = savedState.settings
+                documents = savedState.documents
+                attachments = savedState.attachments
+                refreshAttachedFiles()
+            }
+            let failure = error as? LocalStateError ?? .writeFailed
+            storageFailure = failure
+            operationError = failure.localizedDescription
+            throw failure
+        }
+        savedState = currentState
+        if let storageFailure, operationError == storageFailure.localizedDescription { operationError = nil }
+        storageFailure = nil
         configurationDidChange?(activeProfile, settings)
     }
 
@@ -160,10 +201,6 @@ public final class ProfileStore {
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    private static func encode<T: Encodable>(_ value: T, to defaults: any KeyValueStoring, key: String) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        defaults.set(data, forKey: key)
-    }
 }
 
 extension ProfileStore {
@@ -175,7 +212,8 @@ extension ProfileStore {
         if let original = documents[originalID] {
             documents[copy.id] = try original.updating(profile: copy).withNewIdentity()
         }
-        addProfile(copy)
+        appendProfile(copy)
+        try save()
         return copy
     }
 
@@ -189,7 +227,8 @@ extension ProfileStore {
         let profile = try current.document.profile(localID: UUID())
         documents[profile.id] = current.document
         if attach { attachments[profile.id] = .init(url: current.url, revision: current.revision) }
-        addProfile(profile)
+        appendProfile(profile)
+        try save()
         startFileMonitor()
         return profile
     }
@@ -197,7 +236,10 @@ extension ProfileStore {
     package func saveEditedProfile(_ profile: ConnectionProfile, expected: ProfileFileRevision?,
                            acceptCanonicalFormatting: Bool) throws {
         guard var attachment = attachments[profile.id] else {
-            guard updateProfile(profile) else { throw PortableProfileError.invalid("The local profile no longer exists.") }
+            guard updateProfile(profile) else {
+                if let storageFailure { throw storageFailure }
+                throw PortableProfileError.invalid("The local profile no longer exists.")
+            }
             return
         }
         guard let expected, expected == attachment.revision else { throw PortableProfileError.conflict }
@@ -216,7 +258,12 @@ extension ProfileStore {
         pendingFiles.removeValue(forKey: profile.id)
         fileErrors.removeValue(forKey: profile.id)
         operationError = nil
-        save()
+        do { try save() }
+        catch {
+            storageFailure = .attachmentWriteFailed
+            operationError = LocalStateError.attachmentWriteFailed.localizedDescription
+            throw LocalStateError.attachmentWriteFailed
+        }
     }
 
     package func exportDocument(_ id: UUID) throws -> PortableProfileDocument {
@@ -225,7 +272,7 @@ extension ProfileStore {
         }
         let document = try documents[id]?.updating(profile: profile) ?? PortableProfileDocument(profile: profile)
         documents[id] = document
-        save()
+        try save()
         return document
     }
 
@@ -233,7 +280,7 @@ extension ProfileStore {
         attachments.removeValue(forKey: id)
         pendingFiles.removeValue(forKey: id)
         fileErrors.removeValue(forKey: id)
-        save()
+        try? save()
     }
 
     package func locateFile(_ id: UUID, at url: URL) throws {
@@ -251,7 +298,7 @@ extension ProfileStore {
         attachments[id] = attachment
         pendingFiles[id] = snapshot
         fileErrors.removeValue(forKey: id)
-        save()
+        try save()
     }
 
     package func refreshAttachedFiles() {
@@ -286,7 +333,7 @@ extension ProfileStore {
         attachments[id] = attachment
         pendingFiles.removeValue(forKey: id)
         fileErrors.removeValue(forKey: id)
-        save()
+        try save()
     }
 
     private func startFileMonitor() {

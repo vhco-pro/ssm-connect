@@ -191,6 +191,8 @@ struct LinuxAdapterTests {
         let pinned = LinuxBrowserDiscovery(candidates: candidates, pinned: [.chrome: ["131.0.6778.85"], .zen: ["1.17.3b"]],
                                            chromeVersion: { _ in "131.0.6778.85" })
         #expect(pinned.supported(.chrome, mode: .separate)?.executable == chrome)
+        #expect(pinned.supported(.automatic, mode: .separate)?.executable == chrome)
+        #expect(pinned.supported(.automatic, mode: .existing) == nil)
         #expect(pinned.supported(.chrome, mode: .existing) == nil)
         #expect(pinned.supported(.zen, mode: .existing)?.version == "1.17.3b")
         let otherVersion = LinuxBrowserDiscovery(candidates: candidates, pinned: [.chrome: ["130.0.0.0"]],
