@@ -8,14 +8,21 @@ package final class FileKeyValueStore: KeyValueStoring {
     package let url: URL
     private let write: (Data, URL) throws -> Void
     private var values: [String: Value]?
+    private var revision: Data?
+    private static let processLock = NSLock()
+    #if os(Windows)
+    private static let lockFiles = OwnerOnlyFiles.windows
+    #else
+    private static let lockFiles = OwnerOnlyFiles.posix
+    #endif
 
     package init(url: URL, write: @escaping (Data, URL) throws -> Void) {
         self.url = url
         self.write = write
         do {
-            values = try JSONDecoder().decode([String: Value].self, from: Data(contentsOf: url))
-        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-            values = [:]
+            let document = try Self.readDocument(url)
+            values = try document.map { try JSONDecoder().decode([String: Value].self, from: $0) } ?? [:]
+            revision = document
         } catch {
             // An existing unreadable store must not be overwritten as if this were a new install.
             values = nil
@@ -49,14 +56,33 @@ package final class FileKeyValueStore: KeyValueStoring {
             default: next[key] = nil
             }
         }
-        do { try write(JSONEncoder().encode(next), url) }
-        catch { throw LocalStateError.writeFailed }
-        values = next
+        let lockURL = url.appendingPathExtension("lock")
+        do {
+            try Self.processLock.withLock {
+                try BrowserPrivateFiles.directory(url.deletingLastPathComponent())
+                try Self.lockFiles.withExclusiveLock(lockURL) {
+                    guard try Self.readDocument(url) == revision else { throw LocalStateError.changedSinceRead }
+                    let document = try JSONEncoder().encode(next)
+                    try write(document, url)
+                    values = next
+                    revision = document
+                }
+            }
+        } catch let failure as LocalStateError {
+            throw failure
+        } catch {
+            throw LocalStateError.writeFailed
+        }
+    }
+
+    private static func readDocument(_ url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile { return nil }
     }
 }
 
 package enum LocalStateError: LocalizedError, Equatable {
-    case unreadable, writeFailed, attachmentWriteFailed
+    case unreadable, writeFailed, changedSinceRead, attachmentWriteFailed
 
     package var errorDescription: String? {
         switch self {
@@ -64,6 +90,8 @@ package enum LocalStateError: LocalizedError, Equatable {
             "SSM Connect could not read its saved settings. Repair or restore the settings file, then restart SSM Connect."
         case .writeFailed:
             "SSM Connect could not save its settings. Check the settings folder's permissions and available space, then try again."
+        case .changedSinceRead:
+            "The saved settings changed in another session. Restart SSM Connect to load the latest settings before trying again."
         case .attachmentWriteFailed:
             "The profile file was saved, but SSM Connect could not save its local settings. Repair the settings folder, then reload the attached profile."
         }

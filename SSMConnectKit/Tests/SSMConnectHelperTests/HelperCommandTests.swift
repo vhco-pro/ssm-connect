@@ -272,6 +272,31 @@ struct HelperCommandTests {
         #expect(!FileManager.default.fileExists(atPath: ran.path))
     }
 
+    @Test("A settings save cannot overwrite a profile saved by another helper")
+    func settingsConflictPreservesOtherSession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("settings.json")
+        let write: (Data, URL) throws -> Void = { data, url in try data.write(to: url, options: .atomic) }
+        let first = try await Self.fixture(keyValues: FileKeyValueStore(url: url, write: write))
+        defer { try? FileManager.default.removeItem(at: first.root) }
+        try await Self.save(first, Self.configured())
+        let second = try await Self.fixture(keyValues: FileKeyValueStore(url: url, write: write))
+        defer { try? FileManager.default.removeItem(at: second.root) }
+        var newProfile = Self.configured()
+        newProfile.id = UUID()
+        try await Self.save(first, newProfile)
+        let latest = try Data(contentsOf: url)
+
+        await Self.run(second, "save-settings", "saveSettings", ["clipboardAutoClearSeconds": "5"])
+        guard case let .failed(error) = second.outbox.result("save-settings") else { Issue.record("Stale settings were accepted"); return }
+        #expect(error.message == LocalStateError.changedSinceRead.localizedDescription)
+        #expect(second.runtime.profiles.settings.clipboardAutoClearSeconds == 30)
+        #expect(first.runtime.profiles.activeProfileID == newProfile.id)
+        #expect(try Data(contentsOf: url) == latest)
+    }
+
     @Test("Profiles are saved, listed, activated and imported through commands")
     func profiles() async throws {
         let imported = Self.configured()
@@ -295,7 +320,7 @@ struct HelperCommandTests {
 
     @Test("An attached profile file is saved only with consent and never over outside changes, which can be applied instead")
     func attachedFileSave() async throws {
-        let f = try await Self.fixture(profileFiles: PortableProfileFiles(replace: { data, url in try data.write(to: url, options: .atomic) }))
+        let f = try await Self.fixture(profileFiles: PortableProfileFiles(replace: AttachedFileWriter.replace))
         let file = f.root.appendingPathComponent("workstation.json")
         try ProfileDocumentCodec.write(try PortableProfileDocument(profile: Self.configured()), format: .json).write(to: file)
         await Self.run(f, "i", "importProfile", ["path": file.path, "attach": "true"])

@@ -83,11 +83,12 @@ package final class BundledPluginTunnel: TunnelProvider {
             }
         }
 
-        let arguments = try Self.pluginArguments(
+        let launch = try PluginArguments.portForward(
             session: session, region: region, instanceId: instanceId,
             localPort: localPort, remotePort: remotePort
         )
-        let process = spawner.spawn(executablePath: path, arguments: arguments)
+        let process = spawner.spawn(executablePath: path, arguments: launch.arguments)
+        process.setEnvironment(launch.environment)
         let handle = BundledPluginTunnelHandle(
             process: process,
             gracePeriod: terminationGracePeriod,
@@ -95,18 +96,6 @@ package final class BundledPluginTunnel: TunnelProvider {
         )
         try handle.start()
         return handle
-    }
-
-    /// Build the 5-arg plugin invocation (spec §6.4).
-    package static func pluginArguments(
-        session: SSMSessionResponse,
-        region: String,
-        instanceId: String,
-        localPort: Int,
-        remotePort: Int
-    ) throws -> [String] {
-        try PluginArguments.portForward(session: session, region: region, instanceId: instanceId,
-                                        localPort: localPort, remotePort: remotePort)
     }
 }
 

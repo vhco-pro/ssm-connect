@@ -182,9 +182,14 @@ struct WindowsAdapterTests {
         let process = try WindowsProcessLauncher.start(Self.system32 + "\\cmd.exe", arguments: ["/c", "exit", "3"])
         process.waitUntilExit()
         #expect(process.terminationStatus == 3)
-        let arguments = try PluginArguments.portForward(session: SSMSessionResponse(sessionId: "s", streamUrl: "wss://x", tokenValue: "t"),
-                                                        region: "eu-central-1", instanceId: "i-1", localPort: 18443, remotePort: 8443)
+        let session = SSMSessionResponse(sessionId: "s", streamUrl: "wss://x", tokenValue: "synthetic-token-for-argv-test")
+        let launch = try PluginArguments.portForward(session: session, region: "eu-central-1", instanceId: "i-1",
+                                                     localPort: 18443, remotePort: 8443)
+        let arguments = launch.arguments
         #expect(arguments.count == 5 && arguments[1] == "eu-central-1" && arguments[2] == "StartSession" && arguments[3].isEmpty)
+        #expect(arguments[0] == "AWS_SSM_START_SESSION_RESPONSE")
+        #expect(!arguments.contains { $0.contains(session.tokenValue) || $0.contains(session.streamUrl) })
+        #expect(try launch.environment[arguments[0]] == session.pluginSessionJSON())
         #expect(arguments[4].contains("AWS-StartPortForwardingSession") && arguments[4].contains("18443"))
     }
 

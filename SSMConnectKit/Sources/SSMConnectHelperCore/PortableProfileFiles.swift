@@ -7,10 +7,10 @@ import SSMConnectWorkflow
 /// content with size and modification time, and saved only while the file still has the revision
 /// the save expects, by writing a sibling and moving it into place.
 package struct PortableProfileFiles: ProfileFileAccessing {
-    let replace: @Sendable (Data, URL) throws -> Void
+    let replace: @Sendable (Data, URL, Bool, () throws -> Void) throws -> Void
 
-    /// `replace` writes a file atomically on the platform.
-    package init(replace: @escaping @Sendable (Data, URL) throws -> Void) { self.replace = replace }
+    /// `replace` stages the data and runs the revision check immediately before publishing it.
+    package init(replace: @escaping @Sendable (Data, URL, Bool, () throws -> Void) throws -> Void) { self.replace = replace }
 
     package func read(_ url: URL) throws -> ProfileFileSnapshot {
         let data = try Data(contentsOf: url)
@@ -22,8 +22,10 @@ package struct PortableProfileFiles: ProfileFileAccessing {
                       beforeCommit: () throws -> Void) throws -> ProfileFileRevision {
         guard try existingRevision(url) == expected else { throw PortableProfileError.conflict }
         let data = try ProfileDocumentCodec.write(document, format: ProfileFileFormat(url: url))
-        try beforeCommit()
-        try replace(data, url)
+        try replace(data, url, expected != nil) {
+            try beforeCommit()
+            guard try existingRevision(url) == expected else { throw PortableProfileError.conflict }
+        }
         return try revision(url, data)
     }
 

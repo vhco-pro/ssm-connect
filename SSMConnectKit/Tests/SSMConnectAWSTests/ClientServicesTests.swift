@@ -26,6 +26,9 @@ struct ClientServicesTests {
 
     static let creds = AWSCredentials(accessKeyId: "AKID", secretAccessKey: "secret", sessionToken: "token",
                                       expiration: Date().addingTimeInterval(3600))
+    // Keep the success cases independent of short scheduler stalls on loaded runners.
+    // The deadline tests below keep their own short timeouts.
+    private static let pollingTestTimeout: Duration = .seconds(30)
     static func xml(_ body: String) -> HTTPResponse {
         HTTPResponse(status: 200, headers: [("Content-Type", "text/xml")], body: Data(body.utf8))
     }
@@ -63,11 +66,13 @@ struct ClientServicesTests {
     @Test("Polling returns once running and reports a terminated instance")
     func polling() async throws {
         let running = try await ClientEC2Service(clients: Self.clients(Scripted([Self.instances([("i-1", "pending")]), Self.instances([("i-1", "running")])])))
-            .pollUntilRunning(instanceId: "i-1", region: "eu-central-1", credentials: Self.creds, timeout: .seconds(5), interval: .milliseconds(1))
+            .pollUntilRunning(instanceId: "i-1", region: "eu-central-1", credentials: Self.creds,
+                              timeout: Self.pollingTestTimeout, interval: .milliseconds(1))
         #expect(running.state == .running)
         await #expect(throws: EC2Error.instanceTerminated(instanceId: "i-1")) {
             _ = try await ClientEC2Service(clients: Self.clients(Scripted([Self.instances([("i-1", "shutting-down")])])))
-                .pollUntilRunning(instanceId: "i-1", region: "eu-central-1", credentials: Self.creds, timeout: .seconds(5), interval: .milliseconds(1))
+                .pollUntilRunning(instanceId: "i-1", region: "eu-central-1", credentials: Self.creds,
+                                  timeout: Self.pollingTestTimeout, interval: .milliseconds(1))
         }
     }
 
@@ -146,7 +151,8 @@ struct ClientServicesTests {
         let transport = Scripted([Self.json(200, #"{"InstanceInformationList":[{"InstanceId":"i-1","PingStatus":"ConnectionLost"}]}"#),
                                   Self.json(200, #"{"InstanceInformationList":[{"InstanceId":"i-1","PingStatus":"Online"}]}"#)])
         try await ClientSSMService(clients: Self.clients(transport))
-            .waitForSSMOnline(instanceId: "i-1", region: "eu-central-1", credentials: Self.creds, timeout: .seconds(5), interval: .milliseconds(1))
+            .waitForSSMOnline(instanceId: "i-1", region: "eu-central-1", credentials: Self.creds,
+                              timeout: Self.pollingTestTimeout, interval: .milliseconds(1))
         #expect(transport.requests.count == 2)
     }
 

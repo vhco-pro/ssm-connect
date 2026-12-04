@@ -38,6 +38,34 @@ struct InstallationCheckLaunchTests {
     }
 
     #if !os(Windows)
+    @Test("The port-forward child receives session credentials in its environment only")
+    func tunnelPassesSessionPrivately() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ssm-env-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = directory.appendingPathComponent("protected")
+        let plugin = directory.appendingPathComponent("plugin")
+        let token = "synthetic-token-for-argv-test"
+        let script = """
+        #!/bin/sh
+        [ "$1" = AWS_SSM_START_SESSION_RESPONSE ] || exit 1
+        case "$*" in *\(token)*) exit 2 ;; esac
+        case "$AWS_SSM_START_SESSION_RESPONSE" in
+            *\(token)*) touch '\(marker.path)' ;;
+            *) exit 3 ;;
+        esac
+        """
+        try Data(script.utf8).write(to: plugin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: plugin.path)
+        let tunnel = ProcessTunnelProvider(pluginPath: { plugin.path })
+        let session = SSMSessionResponse(sessionId: "test-session", streamUrl: "wss://example.invalid", tokenValue: token)
+        await #expect(throws: TunnelError.self) {
+            _ = try await tunnel.startTunnel(session: session, region: "eu-west-1", instanceId: "i-0",
+                                             localPort: 0, remotePort: 8444)
+        }
+        #expect(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     @Test("A cancelled port-forward tunnel ends the plugin it started")
     func cancelledTunnelEndsPlugin() async throws {
         // Disconnect or Quit while connecting cancels the connect before the plugin's port answers.

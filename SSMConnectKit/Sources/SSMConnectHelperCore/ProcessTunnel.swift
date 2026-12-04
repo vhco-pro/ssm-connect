@@ -40,8 +40,10 @@ package struct ProcessTunnelProvider: TunnelProvider {
             throw TunnelError.pluginMissing(path: pluginPath() ?? "<unknown>")
         }
         try verify(path)
-        let process = ChildProcess(executable: path, arguments: try PluginArguments.portForward(
-            session: session, region: region, instanceId: instanceId, localPort: localPort, remotePort: remotePort))
+        let launch = try PluginArguments.portForward(
+            session: session, region: region, instanceId: instanceId, localPort: localPort, remotePort: remotePort)
+        let environment = ProcessInfo.processInfo.environment.merging(launch.environment) { _, sessionValue in sessionValue }
+        let process = ChildProcess(executable: path, arguments: launch.arguments, environment: environment)
         let handle = ProcessTunnelHandle(process: process)
         try process.run()
         let deadline = ContinuousClock.now.advanced(by: readinessTimeout)

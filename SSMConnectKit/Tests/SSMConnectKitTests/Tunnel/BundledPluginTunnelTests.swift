@@ -33,19 +33,27 @@ struct BundledPluginTunnelTests {
 
     // MARK: - Argument construction (spec §6.4)
 
-    @Test("pluginArguments builds the 5-arg invocation contract")
-    func argumentsContract() throws {
-        let args = try BundledPluginTunnel.pluginArguments(
+    @Test("A desktop tunnel passes its session response only to the plugin's environment")
+    func argumentsContract() async throws {
+        let path = try TempFile.make(executable: true)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let spawner = FakePluginSpawner()
+        let tunnel = BundledPluginTunnel(pluginPath: { path }, spawner: spawner, portProbe: StubPortProbe(occupantToReturn: nil))
+        let handle = try await tunnel.startTunnel(
             session: session, region: "eu-central-1", instanceId: "i-abc",
             localPort: 8443, remotePort: 8443
         )
+        let args = try #require(spawner.lastArguments)
+        await handle.terminate()
         #expect(args.count == 5)
         #expect(args[1] == "eu-central-1")
         #expect(args[2] == "StartSession")
         #expect(args[3] == "")
 
-        // arg[0] is the session JSON
-        let sessionObj = try JSONSerialization.jsonObject(with: Data(args[0].utf8)) as? [String: Any]
+        #expect(args[0] == "AWS_SSM_START_SESSION_RESPONSE")
+        #expect(!args.contains { $0.contains(session.tokenValue) || $0.contains(session.streamUrl) })
+        let response = try #require(spawner.process.environment[args[0]])
+        let sessionObj = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any]
         #expect(sessionObj?["SessionId"] as? String == session.sessionId)
         #expect(sessionObj?["StreamUrl"] as? String == session.streamUrl)
         #expect(sessionObj?["TokenValue"] as? String == session.tokenValue)

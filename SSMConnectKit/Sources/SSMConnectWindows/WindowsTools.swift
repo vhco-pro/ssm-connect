@@ -60,8 +60,10 @@ package enum WindowsProcessLauncher {
     /// Starts a port-forwarding plugin session.
     package static func startPlugin(at path: String, session: SSMSessionResponse, region: String, instanceId: String,
                                     localPort: Int, remotePort: Int) throws -> Process {
-        try start(path, arguments: PluginArguments.portForward(session: session, region: region, instanceId: instanceId,
-                                                              localPort: localPort, remotePort: remotePort))
+        let launch = try PluginArguments.portForward(session: session, region: region, instanceId: instanceId,
+                                                     localPort: localPort, remotePort: remotePort)
+        let environment = ProcessInfo.processInfo.environment.merging(launch.environment) { _, sessionValue in sessionValue }
+        return try start(path, arguments: launch.arguments, environment: environment)
     }
 
     /// Starts an executable with arguments, its output discarded unless the caller attaches pipes.

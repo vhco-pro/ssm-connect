@@ -40,6 +40,26 @@ struct AttachedFileWriterTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["workstation.json"])
     }
 
+    @Test("An outside write while a save is staged is kept", arguments: [false, true])
+    func outsideWriteWhileStaged(existing: Bool) throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("workstation.json")
+        let files = PortableProfileFiles(replace: AttachedFileWriter.replace)
+        var profile = HelperCommandTests.configured()
+        let document = try PortableProfileDocument(profile: profile)
+        let revision = existing ? try files.save(document, to: file, expected: nil, beforeCommit: {}) : nil
+        profile.name = "Outside edit"
+        let edited = try ProfileDocumentCodec.write(PortableProfileDocument(profile: profile), format: .json)
+        #expect(throws: PortableProfileError.conflict) {
+            _ = try files.save(document, to: file, expected: revision, beforeCommit: {
+                try edited.write(to: file, options: .atomic)
+            })
+        }
+        #expect(try Data(contentsOf: file) == edited)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["workstation.json"])
+    }
+
     #if !os(Windows)
     @Test("Saving keeps the file's own mode")
     func modeKept() throws {

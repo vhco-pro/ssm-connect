@@ -69,7 +69,7 @@ struct ParityCommandTests {
 
     @Test("Deleting an attached profile leaves its file untouched")
     func deleteKeepsAttachedFile() async throws {
-        let f = try await HelperCommandTests.fixture(profileFiles: PortableProfileFiles(replace: { data, url in try data.write(to: url, options: .atomic) }))
+        let f = try await HelperCommandTests.fixture(profileFiles: PortableProfileFiles(replace: AttachedFileWriter.replace))
         try await HelperCommandTests.save(f, Self.second())
         let file = f.root.appendingPathComponent("workstation.json")
         try ProfileDocumentCodec.write(try PortableProfileDocument(profile: HelperCommandTests.configured()), format: .json).write(to: file)
