@@ -15,7 +15,9 @@ public sealed class ProfileEditorWindow : Window
 {
     readonly ShellController controller;
     readonly bool attached;
-    readonly StackPanel panel = new() { Margin = new Thickness(12) };
+    readonly StackPanel panel = new() { Margin = new Thickness(24, 20, 24, 12) };
+    readonly Border footer = WindowLayout.Footer(new StackPanel());
+    StackPanel section = new();
     JsonObject draft;
 
     public ProfileEditorWindow(ShellController controller, JsonObject draft, bool attached)
@@ -24,9 +26,16 @@ public sealed class ProfileEditorWindow : Window
         this.attached = attached;
         this.draft = Ensure(draft.DeepClone().AsObject());
         Title = (string?)this.draft["name"] is { Length: > 0 } name ? "Edit " + name : "New Profile";
-        Width = 560;
-        Height = 720;
-        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Width = 700;
+        Height = 760;
+        MinWidth = 480;
+        MinHeight = 440;
+        UseLayoutRounding = true;
+        var layout = new DockPanel();
+        DockPanel.SetDock(footer, Dock.Bottom);
+        layout.Children.Add(footer);
+        layout.Children.Add(new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Content = layout;
         Build();
     }
 
@@ -68,9 +77,10 @@ public sealed class ProfileEditorWindow : Window
     void Build()
     {
         panel.Children.Clear();
+        panel.Children.Add(WindowLayout.Heading((string?)draft["name"] is { Length: > 0 } ? "Edit profile" : "New profile", page: true));
         Heading("General");
         Field("profileeditor-textfield-display-name", "Display name", "name");
-        Heading("SSO");
+        Heading("AWS sign-in");
         Field("profileeditor-textfield-sso-start-url", "SSO start URL", "ssoStartUrl");
         Field("profileeditor-textfield-sso-region", "SSO region", "ssoRegion");
         Field("profileeditor-textfield-account-id", "Account ID", "accountId");
@@ -93,18 +103,18 @@ public sealed class ProfileEditorWindow : Window
         mode.SelectionChanged += (_, _) => { Set("connectMode", mode.SelectedIndex == 1 ? "multiUser" : "singleUser"); Build(); };
         if (Text("connectMode") == "multiUser") PortField(Row(), "profileeditor-textfield-agent-port", "Agent port", "agentRemotePort");
 
-        Heading("Remote Development");
+        Heading("Remote development");
         var native = Check("profileeditor-toggle-enable-native-vs-code-access", "Enable native VS Code access", Text("remoteDevelopment.enabled") == "true");
         native.Click += (_, _) => { Set("remoteDevelopment.enabled", native.IsChecked == true); Build(); };
         Field("profileeditor-textfield-remote-folder-optional", "Remote folder (optional), /home/user/code/project", "remoteDevelopment.folder")
             .IsEnabled = Text("remoteDevelopment.enabled") == "true";
 
-        Heading("Web Forwards");
+        Heading("Web forwards");
         var enabled = Text("webForwards.enabled") == "true";
         var webToggle = Check("profileeditor-toggle-enable-web-forwards", "Enable web forwards", enabled);
         webToggle.Click += (_, _) => { Set("webForwards.enabled", webToggle.IsChecked == true); Build(); };
         var web = new StackPanel { IsEnabled = enabled };
-        panel.Children.Add(web);
+        section.Children.Add(web);
         Field("profileeditor-textfield-ssh-user-optional", "SSH user (optional)", "webForwards.sshUser", web);
         var socksRow = Row(web);
         var socks = Check("profileeditor-toggle-socks-proxy", "SOCKS proxy", Text("webForwards.socksPort").Length > 0, socksRow);
@@ -112,12 +122,12 @@ public sealed class ProfileEditorWindow : Window
         if (Text("webForwards.socksPort").Length > 0) PortField(socksRow, "profileeditor-textfield-socks-port", "SOCKS port", "webForwards.socksPort");
         var browsers = new[] { "automatic", "chrome", "zen" };
         var browserRow = Row(web);
-        browserRow.Children.Add(Label("Browser"));
-        var browser = Picker("profileeditor-picker-browser", browsers, Math.Max(0, Array.IndexOf(browsers, Text("webForwards.browser"))), browserRow);
+        var browserField = GroupField(browserRow, "Browser");
+        var browser = Picker("profileeditor-picker-browser", browsers, Math.Max(0, Array.IndexOf(browsers, Text("webForwards.browser"))), browserField);
         browser.SelectionChanged += (_, _) => Set("webForwards.browser", browsers[Math.Max(0, browser.SelectedIndex)]);
-        browserRow.Children.Add(Label("Browser Mode"));
+        var modeField = GroupField(browserRow, "Browser mode");
         var existing = Text("webForwards.browserMode") == "existing";
-        var browserMode = Picker("profileeditor-picker-browser-mode", ["Separate Browser", "Use My Browser"], existing ? 1 : 0, browserRow);
+        var browserMode = Picker("profileeditor-picker-browser-mode", ["Separate Browser", "Use My Browser"], existing ? 1 : 0, modeField);
         browserMode.SelectionChanged += (_, _) => { Set("webForwards.browserMode", browserMode.SelectedIndex == 1 ? "existing" : "separate"); Build(); };
         if (existing)
         {
@@ -150,8 +160,8 @@ public sealed class ProfileEditorWindow : Window
         {
             var forward = (JsonObject)Forwards[i]!;
             var index = i;
-            var box = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
-            web.Children.Add(box);
+            var box = new StackPanel();
+            web.Children.Add(WindowLayout.Card(box, padding: 12));
             var top = Row(box);
             ForwardField(top, forward, "profileeditor-textfield-name", "Name", "name");
             var remove = Button("profileeditor-button-remove-local-forward", "−", top);
@@ -171,8 +181,8 @@ public sealed class ProfileEditorWindow : Window
             Build();
         };
 
-        var buttons = Row();
-        buttons.Margin = new Thickness(0, 12, 0, 0);
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        footer.Child = buttons;
         Button("profileeditor-button-cancel", "Cancel", buttons).Click += (_, _) => Close();
         var context = new Dictionary<string, string> { ["item.attached"] = attached ? "true" : "false" };
         var localCopy = Button("profileeditor-button-save-a-local-copy", "Save a Local Copy", buttons);
@@ -184,27 +194,40 @@ public sealed class ProfileEditorWindow : Window
             Close();
         };
         var save = Button("profileeditor-button-save", "Save", buttons);
+        save.SetResourceReference(StyleProperty, "AccentButtonStyle");
         save.IsDefault = true;
         save.Click += async (_, _) => { await controller.SaveProfileAsync(draft.ToJsonString()); Close(); };
     }
 
-    void Heading(string text) =>
-        panel.Children.Add(new TextBlock { Text = text, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 10, 0, 4) });
-
-    StackPanel Row(Panel? parent = null)
+    void Heading(string text)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
-        (parent ?? panel).Children.Add(row);
+        section = new StackPanel();
+        section.Children.Add(WindowLayout.Heading(text));
+        panel.Children.Add(WindowLayout.Card(section));
+    }
+
+    WrapPanel Row(Panel? parent = null)
+    {
+        var row = new WrapPanel { Margin = new Thickness(0, 4, 0, 4) };
+        (parent ?? section).Children.Add(row);
         return row;
     }
 
     static TextBlock Label(string text) => new() { Text = text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
 
+    static StackPanel GroupField(Panel row, string label)
+    {
+        var group = new StackPanel { Margin = new Thickness(0, 0, 16, 8) };
+        group.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 4) });
+        row.Children.Add(group);
+        return group;
+    }
+
     TextBox Field(string id, string label, string path, Panel? parent = null)
     {
-        var target = parent ?? panel;
-        target.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 4, 0, 0) });
-        var box = new TextBox { Text = Text(path) };
+        var target = parent ?? section;
+        target.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 4, 0, 4), TextWrapping = TextWrapping.Wrap });
+        var box = new TextBox { Text = Text(path), Margin = new Thickness(0, 0, 0, 8), MinHeight = 32 };
         AutomationProperties.SetAutomationId(box, id);
         AutomationProperties.SetName(box, label);
         box.LostFocus += (_, _) => Set(path, box.Text);
@@ -214,45 +237,45 @@ public sealed class ProfileEditorWindow : Window
 
     void PortField(Panel row, string id, string label, string path)
     {
-        row.Children.Add(Label(label));
-        var box = new TextBox { Text = Text(path), Width = 70, Margin = new Thickness(0, 0, 12, 0) };
+        var group = GroupField(row, label);
+        var box = new TextBox { Text = Text(path), Width = 96, MinHeight = 32 };
         AutomationProperties.SetAutomationId(box, id);
         AutomationProperties.SetName(box, label);
         box.LostFocus += (_, _) => { if (Port(box.Text) is { } port) Set(path, port); };
-        row.Children.Add(box);
+        group.Children.Add(box);
     }
 
     static void ForwardField(Panel row, JsonObject forward, string id, string label, string key)
     {
-        row.Children.Add(Label(label));
-        var box = new TextBox { Text = forward[key]?.ToString() ?? "", MinWidth = key.EndsWith("Port", StringComparison.Ordinal) ? 70 : 200 };
+        var group = GroupField(row, label);
+        var box = new TextBox { Text = forward[key]?.ToString() ?? "", MinHeight = 32, MinWidth = key.EndsWith("Port", StringComparison.Ordinal) ? 96 : 200 };
         AutomationProperties.SetAutomationId(box, id);
         AutomationProperties.SetName(box, label);
         box.LostFocus += (_, _) => forward[key] = key.EndsWith("Port", StringComparison.Ordinal) ? Port(box.Text) : JsonValue.Create(box.Text);
-        row.Children.Add(box);
+        group.Children.Add(box);
     }
 
     CheckBox Check(string id, string label, bool value, Panel? parent = null)
     {
-        var box = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0, 2, 8, 2) };
+        var box = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0, 2, 8, 2), MinHeight = 32 };
         AutomationProperties.SetAutomationId(box, id);
-        (parent ?? panel).Children.Add(box);
+        (parent ?? section).Children.Add(box);
         return box;
     }
 
     ComboBox Picker(string id, IReadOnlyList<string> options, int selected, Panel? parent = null)
     {
-        var box = new ComboBox { MinWidth = 140, Margin = new Thickness(0, 0, 12, 0) };
+        var box = new ComboBox { MinWidth = 150, MinHeight = 32 };
         foreach (var option in options) box.Items.Add(option);
         box.SelectedIndex = selected;
         AutomationProperties.SetAutomationId(box, id);
-        (parent ?? panel).Children.Add(box);
+        (parent ?? section).Children.Add(box);
         return box;
     }
 
     Button Button(string id, string label, Panel parent)
     {
-        var button = new Button { Content = label, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 6, 0), MinWidth = 32 };
+        var button = new Button { Content = label, MinHeight = 34, Margin = new Thickness(0, 4, 8, 4), MinWidth = 36 };
         AutomationProperties.SetAutomationId(button, id);
         parent.Children.Add(button);
         return button;
@@ -265,20 +288,32 @@ public sealed class LogWindow : Window
     public LogWindow(ShellController controller, IReadOnlyList<JsonObject> entries)
     {
         Title = "SSM Connect Log";
-        Width = 640;
-        Height = 420;
-        var dock = new DockPanel { Margin = new Thickness(12) };
-        var footer = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
-        DockPanel.SetDock(footer, Dock.Bottom);
-        var count = new TextBlock { Text = entries.Count + " entries", VerticalAlignment = VerticalAlignment.Center };
-        footer.Children.Add(count);
+        Width = 720;
+        Height = 500;
+        MinWidth = 440;
+        MinHeight = 320;
+        var dock = new DockPanel { Margin = new Thickness(24, 20, 24, 16) };
+        var heading = WindowLayout.Heading("Connection log", page: true);
+        DockPanel.SetDock(heading, Dock.Top);
+        dock.Children.Add(heading);
+        var actions = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+        DockPanel.SetDock(actions, Dock.Bottom);
+        var count = WindowLayout.SecondaryText(entries.Count + " entries");
+        count.VerticalAlignment = VerticalAlignment.Center;
+        actions.Children.Add(count);
         var clear = new Button { Content = "Clear", Padding = new Thickness(12, 4, 12, 4), HorizontalAlignment = HorizontalAlignment.Right };
         AutomationProperties.SetAutomationId(clear, "log-button-clear");
-        footer.Children.Add(clear);
-        dock.Children.Add(footer);
+        actions.Children.Add(clear);
+        dock.Children.Add(actions);
         var lines = new ListBox();
+        ScrollViewer.SetHorizontalScrollBarVisibility(lines, ScrollBarVisibility.Disabled);
         foreach (var entry in entries)
-            lines.Items.Add(new TextBlock { Text = $"{(string?)entry["time"]}  [{(string?)entry["category"]}]  {(string?)entry["message"]}", TextWrapping = TextWrapping.Wrap });
+        {
+            var group = new StackPanel { Margin = new Thickness(4) };
+            group.Children.Add(WindowLayout.SecondaryText($"{(string?)entry["time"]}  ·  {(string?)entry["category"]}"));
+            group.Children.Add(new TextBlock { Text = (string?)entry["message"], TextWrapping = TextWrapping.Wrap });
+            lines.Items.Add(new ListBoxItem { Content = group, HorizontalContentAlignment = HorizontalAlignment.Stretch });
+        }
         if (entries.Count == 0) lines.Items.Add(new TextBlock { Text = "Connection events appear here as they happen." });
         dock.Children.Add(lines);
         clear.Click += async (_, _) =>
@@ -304,23 +339,26 @@ public sealed class AboutWindow : Window
     public AboutWindow(ShellController controller)
     {
         Title = "About SSM Connect";
-        Width = 460;
+        Width = 500;
         SizeToContent = SizeToContent.Height;
-        var panel = new StackPanel { Margin = new Thickness(16) };
-        panel.Children.Add(new TextBlock { Text = "SSM Connect", FontWeight = FontWeights.Bold, FontSize = 18 });
+        var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 12) };
+        panel.Children.Add(WindowLayout.Heading("SSM Connect", page: true));
         // The build the shell and helper share, as the Linux About window shows it.
-        panel.Children.Add(new TextBlock { Text = "Version " + HelperBuild.Current, Margin = new Thickness(0, 4, 0, 8) });
+        var product = new StackPanel();
+        product.Children.Add(WindowLayout.SecondaryText("Version " + HelperBuild.Current));
+        var links = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        product.Children.Add(links);
         foreach (var (id, label) in new[] { ("about-link-apache-license-2-0", "Apache License 2.0"), ("about-link-project", "Project"),
                                             ("about-link-release-notes", "Release Notes") })
         {
-            var link = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 2),
-                                    Padding = new Thickness(8, 2, 8, 2) };
+            var link = new Button { Content = label, Margin = new Thickness(0, 0, 8, 4), MinHeight = 32 };
             AutomationProperties.SetAutomationId(link, id);
             link.Click += async (_, _) => await controller.TriggerAsync(id);
-            panel.Children.Add(link);
+            links.Children.Add(link);
         }
+        panel.Children.Add(WindowLayout.Card(product));
         var legend = new StackPanel();
-        foreach (var state in States) legend.Children.Add(new TextBlock { Text = state });
+        foreach (var state in States) legend.Children.Add(new TextBlock { Text = state, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) });
         var expander = new Expander { Header = "Connection States", Content = legend, Margin = new Thickness(0, 8, 0, 0) };
         AutomationProperties.SetAutomationId(expander, "about-disclosuregroup-connection-states");
         panel.Children.Add(expander);

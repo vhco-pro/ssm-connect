@@ -38,8 +38,8 @@ package struct WindowsTools: Sendable {
     }
 
     package var vsCodePath: String? {
-        existing([path("LOCALAPPDATA", "Programs", "Microsoft VS Code", "bin", "code.cmd"),
-                  path("ProgramFiles", "Microsoft VS Code", "bin", "code.cmd")])
+        existing([path("LOCALAPPDATA", "Programs", "Microsoft VS Code", "Code.exe"),
+                  path("ProgramFiles", "Microsoft VS Code", "Code.exe")])
     }
 
     /// Which of the capabilities are missing on this machine (AC-25 preflight input).

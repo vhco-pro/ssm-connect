@@ -22,6 +22,8 @@ package struct WorkflowPlatform: Sendable {
     package var identityToken: @Sendable (AWSCredentials, String) throws -> String
     /// Owner-only file checks and locking for lease and recovery files.
     package var ownerOnlyFiles: OwnerOnlyFiles
+    /// Picks the loopback port for the transient workstation-agent tunnel.
+    package var agentLocalPort: @Sendable (Int) throws -> Int
 
     package init(terminateChildProcess: @escaping @Sendable (Int32) -> Void,
                  describeError: @escaping @Sendable (Error) -> String?,
@@ -30,7 +32,8 @@ package struct WorkflowPlatform: Sendable {
                  isExpiredCredentials: @escaping @Sendable (Error) -> Bool,
                  resolveUsername: @escaping @Sendable (AWSCredentials, String) async throws -> String,
                  identityToken: @escaping @Sendable (AWSCredentials, String) throws -> String,
-                 ownerOnlyFiles: OwnerOnlyFiles) {
+                 ownerOnlyFiles: OwnerOnlyFiles,
+                 agentLocalPort: @escaping @Sendable (Int) throws -> Int = { $0 }) {
         self.terminateChildProcess = terminateChildProcess
         self.describeError = describeError
         self.isRejectedAuthorization = isRejectedAuthorization
@@ -39,6 +42,7 @@ package struct WorkflowPlatform: Sendable {
         self.resolveUsername = resolveUsername
         self.identityToken = identityToken
         self.ownerOnlyFiles = ownerOnlyFiles
+        self.agentLocalPort = agentLocalPort
     }
 
     /// The shared rules' own description of an error: its localized description when it has

@@ -289,7 +289,10 @@ IAM permissions the app needs (whatever your SSO role provides): `ec2:DescribeIn
 
 ## How it works
 
-Both modes share the front half (auth → discover → tunnel), then branch:
+Both modes authenticate, discover the workstation and open the desktop tunnel. If
+Windows reserves the configured local desktop port, choose another local port in
+the profile and keep the workstation's DCV port. For the temporary multi-user
+agent tunnel, Windows selects an available local port automatically.
 
 ```mermaid
 graph TD
@@ -298,14 +301,14 @@ graph TD
     C -->|yes| D["StartInstances + wait running"]
     C -->|no| E
     D --> E[Wait for SSM Online]
-    E --> F["Open SSM port-forward tunnel<br/>localhost:8443 → DCV"]
+    E --> F["Open SSM port-forward tunnel<br/>configured local port → DCV"]
     F --> G{Connect mode}
 
     G -->|Single-user| H[Fetch DCV password<br/>from Secrets Manager]
     H --> I["Write .dcv: user=ec2-user + password<br/>(password also copied to clipboard)"]
 
     G -->|Multi-user| K["Resolve your identity:<br/>sts:GetCallerIdentity → Linux user"]
-    K --> L["Open transient agent tunnel<br/>localhost:8444"]
+    K --> L["Open transient agent tunnel<br/>local port → workstation agent (default 8444)"]
     L --> M["POST /ensure-session<br/>(presigned-STS token, idempotent retry)"]
     M --> N["Agent provisions your user<br/>+ virtual session"]
     N --> O[Close agent tunnel]

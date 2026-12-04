@@ -32,6 +32,7 @@ package enum HelperComposition {
         var keyValues: KeyValueStoring
         var terminateChildProcess: @Sendable (Int32) -> Void
         var browserExecutable: @Sendable (ManagedBrowserChoice, BrowserMode) -> String?
+        var agentLocalPort: @Sendable (Int) throws -> Int
     }
 
     #if os(Windows)
@@ -54,7 +55,8 @@ package enum HelperComposition {
                 TerminateProcess(process, 1)
                 CloseHandle(process)
             },
-            browserExecutable: { WindowsBrowserDiscovery().supported($0, mode: $1)?.executable.nativePath })
+            browserExecutable: { WindowsBrowserDiscovery().supported($0, mode: $1)?.executable.nativePath },
+            agentLocalPort: { _ in try WindowsLoopbackPort.allocate() })
     }
     #else
     static func adapters() -> Adapters {
@@ -75,7 +77,8 @@ package enum HelperComposition {
                 usleep(300_000) // 0.3 s grace, as on macOS
                 kill(pid, SIGKILL)
             },
-            browserExecutable: { LinuxBrowserDiscovery().supported($0, mode: $1)?.executable.path })
+            browserExecutable: { LinuxBrowserDiscovery().supported($0, mode: $1)?.executable.path },
+            agentLocalPort: { $0 })
     }
     #endif
 
@@ -99,7 +102,7 @@ package enum HelperComposition {
             identityToken: { credentials, region in
                 try STSPresigner(region: region).presignedGetCallerIdentityURL(credentials: credentials, now: Date())
             },
-            ownerOnlyFiles: adapters.ownerOnlyFiles)
+            ownerOnlyFiles: adapters.ownerOnlyFiles, agentLocalPort: adapters.agentLocalPort)
         let proxyPath = adapters.proxyPath
         let sshPath = adapters.sshPath
         let dcvViewerPath = adapters.dcvViewerPath

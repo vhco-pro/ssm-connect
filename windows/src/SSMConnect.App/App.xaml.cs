@@ -47,7 +47,7 @@ public partial class App : Application
         };
         shell.StateChanged += () => Dispatcher.Invoke(UpdateTray);
         host.StatusChanged += () => Dispatcher.Invoke(UpdateTray);
-        tray.ContextMenuRequested += () => { menu.IsOpen = true; };
+        tray.ContextMenuRequested += () => TrayMenuPlacement.ShowAtCursor(menu);
         // A click on the tray icon is Connect, as the first macOS action, when macOS would offer it.
         tray.PrimaryActionRequested += () => _ = shell.TriggerAsync("menucontent-button-machine-actiontitle");
         instance.Activated += () => Dispatcher.Invoke(ShowSettings);

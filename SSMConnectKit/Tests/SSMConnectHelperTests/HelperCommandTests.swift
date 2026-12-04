@@ -126,25 +126,30 @@ struct HelperCommandTests {
         let ssh: SSH
         /// The desktop tunnel's provider, so a test can choose the handles it returns.
         let tunnel: MockTunnelProvider
+        let ssm: MockSSMService
     }
 
     static func fixture(auth: MockAuthProvider = MockAuthProvider(), browserSupported: Bool = true,
                         files: ProfileFileSnapshot? = nil, dcvCleanupDelay: Duration = ShellDCVLauncher.viewerReadWindow,
                         dcvNow: @escaping @Sendable () -> Date = { Date() },
                         isRejectedAuthorization: @escaping @Sendable (any Error) -> Bool = { _ in false },
-                        profileFiles: (any ProfileFileAccessing)? = nil) async throws -> Fixture {
+                        profileFiles: (any ProfileFileAccessing)? = nil,
+                        tunnelProvider: (any TunnelProvider)? = nil,
+                        agentLocalPort: @escaping @Sendable (Int) throws -> Int = { $0 }) async throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("helper-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let readiness = Ready()
         let ssh = SSH()
         let tunnel = MockTunnelProvider()
+        let ssm = MockSSMService()
         let ec2 = MockEC2Service()
         ec2.resolveResult = .success(EC2Instance(id: "i-0123456789abcdef0", state: .running, privateIpAddress: "10.0.0.1"))
         let requests = ShellRequests()
         let platform = WorkflowPlatform(terminateChildProcess: { _ in }, describeError: { _ in nil },
             isRejectedAuthorization: isRejectedAuthorization, isPermissionDenied: { _ in false }, isExpiredCredentials: { _ in false },
             resolveUsername: { _, _ in "ec2-user" }, identityToken: { _, _ in "token" },
-            ownerOnlyFiles: OwnerOnlyFiles(isOwnerOnly: { _, _ in true }, withExclusiveLock: { _, body in try body() }))
+            ownerOnlyFiles: OwnerOnlyFiles(isOwnerOnly: { _, _ in true }, withExclusiveLock: { _, body in try body() }),
+            agentLocalPort: agentLocalPort)
         #if os(Windows)
         // Windows judges executables by extension: use a real one.
         let executable = root.appendingPathComponent("tool.exe")
@@ -156,8 +161,8 @@ struct HelperCommandTests {
                                            attributes: [.posixPermissions: 0o755])
         #endif
         let services = HelperServices(
-            platform: platform, auth: auth, ec2: ec2, ssm: MockSSMService(), secrets: MockSecretsService(),
-            instanceConnect: Connect(), tunnel: tunnel, sshTunnel: ssh, keyGenerator: Keys(),
+            platform: platform, auth: auth, ec2: ec2, ssm: ssm, secrets: MockSecretsService(),
+            instanceConnect: Connect(), tunnel: tunnelProvider ?? tunnel, sshTunnel: ssh, keyGenerator: Keys(),
             dcv: ShellDCVLauncher(requests: requests, directory: root, viewerInstalled: { true },
                                   writePrivate: { data, url in try data.write(to: url) }, cleanupDelay: dcvCleanupDelay,
                                   now: dcvNow),
@@ -176,7 +181,7 @@ struct HelperCommandTests {
         await session.receive(.hello(build: "b", protocolVersion: 1))
         requests.attach(session.events)
         return Fixture(runtime: runtime, session: session, outbox: outbox, auth: auth, ec2: ec2, root: root, quit: quit,
-                       readiness: readiness, ssh: ssh, tunnel: tunnel)
+                       readiness: readiness, ssh: ssh, tunnel: tunnel, ssm: ssm)
     }
 
     static func run(_ fixture: Fixture, _ id: String, _ name: String, _ arguments: [String: String] = [:]) async {
@@ -276,6 +281,42 @@ struct HelperCommandTests {
         await Self.run(f, "d", "disconnect")
         guard case let .completed(disconnected) = f.outbox.result("d") else { Issue.record("disconnect failed"); return }
         #expect(disconnected["state"] == ConnectionState.disconnected.rawValue)
+    }
+
+    @Test("Multi-user sign-in forwards a separate local port to the configured workstation agent port")
+    func agentTunnelUsesSelectedLocalPort() async throws {
+        let tunnel = RecordingAgentTunnel()
+        let f = try await Self.fixture(tunnelProvider: tunnel, agentLocalPort: { _ in 28444 })
+        var profile = Self.configured()
+        profile.connectMode = .multiUser
+        profile.agentRemotePort = 8444
+        try await Self.save(f, profile)
+
+        await Self.run(f, "connect", "connect")
+
+        #expect(f.ssm.lastLocalPort == 28444)
+        #expect(f.ssm.lastRemotePort == 8444)
+        #expect(tunnel.mappings == ["18443:8443", "28444:8444"])
+        await Self.run(f, "disconnect", "disconnect")
+    }
+
+    final class RecordingAgentTunnel: TunnelProvider, @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [String] = []
+        var mappings: [String] { lock.withLock { recorded } }
+
+        func checkAvailability() -> TunnelProviderStatus { .available }
+
+        func startTunnel(session: SSMSessionResponse, region: String, instanceId: String,
+                         localPort: Int, remotePort: Int) async throws -> any TunnelHandle {
+            let count = lock.withLock {
+                recorded.append("\(localPort):\(remotePort)")
+                return recorded.count
+            }
+            // Stop the second tunnel at its boundary. This test never contacts a local HTTP agent.
+            guard count == 1 else { throw TunnelError.launchFailed(reason: "Agent tunnel fixture finished.") }
+            return MockTunnelHandle()
+        }
     }
 
     @Test("The DCV connection file is deleted once the viewer has had time to read it")

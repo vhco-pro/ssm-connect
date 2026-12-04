@@ -1,6 +1,7 @@
 #if os(Windows)
 import Foundation
 import Testing
+import WinSDK
 @testable import SSMConnectDomain
 @testable import SSMConnectWindows
 @testable import SSMConnectWorkflow
@@ -102,6 +103,40 @@ struct WindowsAdapterTests {
 
     // MARK: Tools and process launch
 
+    @Test("The agent gets an available loopback port when its remote port is unavailable locally")
+    func agentLoopbackPort() throws {
+        var data = WSADATA()
+        try #require(WSAStartup(0x0202, &data) == 0)
+        defer { WSACleanup() }
+        let held = socket(AF_INET, Int32(SOCK_STREAM), Int32(IPPROTO_TCP.rawValue))
+        try #require(held != INVALID_SOCKET)
+        defer { closesocket(held) }
+
+        var address = sockaddr_in()
+        address.sin_family = ADDRESS_FAMILY(AF_INET)
+        address.sin_addr.S_un.S_addr = UInt32(0x7F00_0001).bigEndian
+        var length = Int32(MemoryLayout<sockaddr_in>.size)
+        let status = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { endpoint in
+                guard bind(held, endpoint, length) == 0 else { return SOCKET_ERROR }
+                return getsockname(held, endpoint, &length)
+            }
+        }
+        try #require(status == 0)
+        let heldPort = Int(UInt16(bigEndian: address.sin_port))
+        let selected = try WindowsLoopbackPort.allocate()
+        #expect(selected != heldPort)
+
+        let listener = socket(AF_INET, Int32(SOCK_STREAM), Int32(IPPROTO_TCP.rawValue))
+        try #require(listener != INVALID_SOCKET)
+        defer { closesocket(listener) }
+        address.sin_port = UInt16(selected).bigEndian
+        let bindStatus = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, length) }
+        }
+        #expect(bindStatus == 0)
+    }
+
     @Test("Tools are found where they are installed, and missing ones are reported")
     func tools() throws {
         let root = try Self.temporary()
@@ -115,14 +150,14 @@ struct WindowsAdapterTests {
         #expect(missing == [.sessionManagerPlugin, .openSSH, .visualStudioCode], "\(missing) \(String(describing: empty.pluginPath)) \(String(describing: empty.sshPath)) \(String(describing: empty.vsCodePath))")
         for file in [helper.appendingPathComponent("session-manager-plugin.exe"),
                      system.appendingPathComponent("System32/OpenSSH/ssh.exe"),
-                     local.appendingPathComponent("Programs/Microsoft VS Code/bin/code.cmd")] {
+                     local.appendingPathComponent("Programs/Microsoft VS Code/Code.exe")] {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.copyItem(atPath: Self.system32 + "\\where.exe", toPath: file.path)
         }
         let tools = WindowsTools(helperDirectory: helper, environment: environment)
         #expect(tools.missing([.sessionManagerPlugin, .openSSH, .visualStudioCode]).isEmpty)
         #expect(tools.pluginPath == helper.appendingPathComponent("session-manager-plugin.exe").nativePath)
-        #expect(tools.vsCodePath?.hasSuffix("code.cmd") == true)
+        #expect(tools.vsCodePath?.hasSuffix("Code.exe") == true)
     }
 
     @Test("DCV Viewer is found where its MSI installs it, under Program Files (x86), or under Program Files")

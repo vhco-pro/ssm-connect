@@ -17,29 +17,30 @@ public static class TrayIcons
 
     public static Icon For(string state)
     {
+        state = state.ToLowerInvariant();
         lock (Gate)
         {
             if (Cache.TryGetValue(state, out var cached)) return cached;
-            var icon = Draw(ColourFor(state), hollow: state is not ("Connected" or "Disconnected" or "Error"));
+            var icon = Draw(ColourFor(state), hollow: state is not ("connected" or "disconnected" or "error"));
             Cache[state] = icon;
             return icon;
         }
     }
 
-    public static string Tooltip(string state) => state switch
+    public static string Tooltip(string state) => state.ToLowerInvariant() switch
     {
-        "Disconnected" => "Disconnected",
-        "Connected" => "Connected",
-        "Error" => "Connection failed",
+        "disconnected" => "Disconnected",
+        "connected" => "Connected",
+        "error" => "Connection failed",
         "" => "SSM Connect",
         _ => state + "…",
     };
 
     static Color ColourFor(string state) => state switch
     {
-        "Connected" => Color.FromArgb(0x2E, 0xA0, 0x43),
-        "Error" => Color.FromArgb(0xD1, 0x34, 0x38),
-        "Disconnected" or "" => Color.FromArgb(0x8B, 0x8B, 0x8B),
+        "connected" => Color.FromArgb(0x2E, 0xA0, 0x43),
+        "error" => Color.FromArgb(0xD1, 0x34, 0x38),
+        "disconnected" or "" => Color.FromArgb(0x8B, 0x8B, 0x8B),
         _ => Color.FromArgb(0xE0, 0x9B, 0x13),
     };
 

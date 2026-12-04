@@ -522,9 +522,11 @@ public final class ConnectionStateMachine {
             // 2. Ensure our virtual session exists, via the agent over a transient tunnel (R1/CL-02b).
             //    The agent tunnel is only needed for this one-shot call — DCV reaches its verifier
             //    locally on the box, not through the client — so we close it right after.
-            let agentPort = profile.resolvedAgentRemotePort
-            let agentHandle = try await openAgentTunnel(instanceId: instanceId, port: agentPort)
-            let agent = WorkstationAgentClient(baseURL: URL(string: "http://127.0.0.1:\(agentPort)")!)
+            let agentRemotePort = profile.resolvedAgentRemotePort
+            let agentLocalPort = try platform.agentLocalPort(agentRemotePort)
+            let agentHandle = try await openAgentTunnel(
+                instanceId: instanceId, localPort: agentLocalPort, remotePort: agentRemotePort)
+            let agent = WorkstationAgentClient(baseURL: URL(string: "http://127.0.0.1:\(agentLocalPort)")!)
             let provisioned: WorkstationAgentClient.EnsureSessionResult
             do {
                 provisioned = try await ensureSessionWithRetry(agent: agent, region: region, credentials: creds)
@@ -582,16 +584,15 @@ public final class ConnectionStateMachine {
         throw lastError
     }
 
-    /// Open a transient SSM tunnel to the on-box agent (`port`→`port`). Not stored as the
-    /// monitored handle — the caller terminates it once `/ensure-session` returns.
-    private func openAgentTunnel(instanceId: String, port: Int) async throws -> TunnelHandle {
+    /// Opens a transient SSM tunnel that the caller closes after `/ensure-session`.
+    private func openAgentTunnel(instanceId: String, localPort: Int, remotePort: Int) async throws -> TunnelHandle {
         let session = try await withReauth { [ssm, profile] creds in
             try await ssm.startSession(
                 instanceId: instanceId,
                 region: profile.resourceRegion,
                 credentials: creds,
-                localPort: port,
-                remotePort: port
+                localPort: localPort,
+                remotePort: remotePort
             )
         }
         let tunnel = self.tunnel
@@ -601,8 +602,8 @@ public final class ConnectionStateMachine {
                 session: session,
                 region: profile.resourceRegion,
                 instanceId: instanceId,
-                localPort: port,
-                remotePort: port
+                localPort: localPort,
+                remotePort: remotePort
             )
         }
     }

@@ -316,7 +316,7 @@ public sealed class ShellDriveThroughTests
             await host.StartAsync();
             var controller = new ShellController(host, platform);
             helper!.Emit("shell", "openURL", new() { ["url"] = "https://device.sso.eu-west-1.amazonaws.com/?user_code=ABCD" });
-            helper.Emit("shell", "launchApplication", new() { ["kind"] = "vsCode", ["path"] = @"C:\VSCode\bin\code.cmd", ["arguments"] = "--new-window\u001F--remote\u001Fssh-remote+alias" });
+            helper.Emit("shell", "launchApplication", new() { ["kind"] = "vsCode", ["path"] = @"C:\VSCode\Code.exe", ["arguments"] = "--new-window\u001F--remote\u001Fssh-remote+alias" });
             helper.Emit("shell", "launchApplication", new() { ["kind"] = "dcvViewer", ["file"] = @"C:\Temp\ssm-connect-1.dcv" });
             helper.Emit("shell", "launchApplication", new() { ["kind"] = "browser", ["path"] = @"C:\Chrome\chrome.exe", ["arguments"] = "--user-data-dir=C:\\P\u001F--proxy-pac-url=data:x" });
             helper.Emit("shell", "setClipboard", new() { ["text"] = "hunter2" });
@@ -327,7 +327,7 @@ public sealed class ShellDriveThroughTests
             Assert.Equal("Connected", controller.States["desktop"]);
         });
         Assert.Contains("open https://device.sso.eu-west-1.amazonaws.com/?user_code=ABCD", platform.Calls);
-        Assert.Contains("start code.cmd --new-window --remote ssh-remote+alias", platform.Calls);
+        Assert.Contains("start Code.exe --new-window --remote ssh-remote+alias", platform.Calls);
         Assert.Contains(@"start dcvviewer.exe C:\Temp\ssm-connect-1.dcv", platform.Calls);
         // The core builds the browser's command line; the shell only starts it.
         Assert.Contains(@"start chrome.exe --user-data-dir=C:\P --proxy-pac-url=data:x", platform.Calls);

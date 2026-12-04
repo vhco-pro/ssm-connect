@@ -221,12 +221,13 @@ public sealed class TrayIcon : IDisposable
 internal static class TrayMenuPlacement
 {
     /// <summary>
-    /// A tray menu must close when the user clicks elsewhere. WPF only does that for a menu whose
-    /// placement target is a focused window, so the owning window is activated first.
+    /// The tray callback comes from a message-only window. Give the popup foreground focus
+    /// so Windows delivers keyboard input and WPF can track outside clicks.
     /// </summary>
     public static void ShowAtCursor(System.Windows.Controls.ContextMenu menu)
     {
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        menu.StaysOpen = false;
         menu.IsOpen = true;
 
         if (PresentationSource.FromVisual(menu) is HwndSource source)
