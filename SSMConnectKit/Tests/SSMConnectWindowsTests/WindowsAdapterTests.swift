@@ -189,7 +189,9 @@ struct WindowsAdapterTests {
         #expect(arguments.count == 5 && arguments[1] == "eu-central-1" && arguments[2] == "StartSession" && arguments[3].isEmpty)
         #expect(arguments[0] == "AWS_SSM_START_SESSION_RESPONSE")
         #expect(!arguments.contains { $0.contains(session.tokenValue) || $0.contains(session.streamUrl) })
-        #expect(try launch.environment[arguments[0]] == session.pluginSessionJSON())
+        let response = try #require(launch.environment[arguments[0]])
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(response.utf8))
+        #expect(fields == ["SessionId": session.sessionId, "StreamUrl": session.streamUrl, "TokenValue": session.tokenValue])
         #expect(arguments[4].contains("AWS-StartPortForwardingSession") && arguments[4].contains("18443"))
     }
 

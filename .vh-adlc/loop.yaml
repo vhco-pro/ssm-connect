@@ -46,3 +46,4 @@ instruction_files:
 review_scratch:
   - SSMConnectKit/.build
   - .build
+  - dist

@@ -1503,10 +1503,10 @@ None.
 | 2026-11-25 | R-59 | implementation | `2e8261b` | claude-opus-5-5 | procedural | AC-31 met; AC-11 to AC-30 residualised on #40; one should-fix (the secret rule matches only `secrets.`) (Claude reviewer, owner's routing) |
 | 2026-11-25 | R-60 | implementation | `9e2e601` | claude-opus-5-5 | procedural | AC-31 met; AC-11 to AC-30 residualised on #40; one should-fix (a secret can still reach a check job through workflow env, an uppercase SECRETS or a called workflow) (Claude reviewer, owner's routing) |
 | 2026-11-25 | R-61 | implementation | `11ad57a` | claude-opus-5-5 | procedural | AC-31 met; AC-11 to AC-30 residualised on #40; two nits (Claude reviewer, owner's routing) |
-
 | 2026-12-04 | R-62 | spec | `c701a5b` | gpt-6.1-sol | procedural | One blocking finding on the documented browser version policy and three nits |
-
 | 2026-12-04 | R-63 | spec | `5123f4c` | gpt-6.1-sol | procedural | One blocking finding on the plugin credential handoff and one should-fix on concurrent settings writes |
+
+| 2026-12-04 | R-64 | spec | `02664d2` | gpt-6.1-sol | procedural | Blocking findings on lifecycle state and attached-file permissions. One should-fix and one nit |
 
 ### R-1
 
@@ -3659,6 +3659,36 @@ SEVERITY: should-fix
 WHERE: Design / Integration and feasibility:440-441; Design / Behavior, identity and local state:646-651; Design / Windows and Linux parity with the macOS interface:797-798,829-834; Acceptance Criteria / AC-14, AC-27; Test Plan / AC-14, AC-27
 EVIDENCE: The shell is single-instance per user session, while profile commands are serialized only within each helper. Windows SingleInstance.cs:26-27 uses session-local synchronization, but WindowsKeyValueStore.swift:8-16 selects one per-user settings.json. FileKeyValueStore.swift:12-22 reads that document once, and lines 43-54 rewrite its cached snapshot without checking for another writer. Two helpers permitted in different sessions can therefore overwrite each other's profile or settings changes. Atomic replacement prevents torn files but does not prevent this lost update. Neither Design nor the proof rows define cross-session ownership or conflict behavior.
 PROPOSAL: Put the persistence ownership choice to the owner: enforce one writer per user across sessions, or reject conflicting writes against a checked revision. Add a two-helper scenario proving that one helper's settings save cannot silently remove a profile saved by the other.
+
+### R-64
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter / status and status_description; Acceptance Criteria / retained ticks, evidence and residuals; Review Log / latest acceptance
+EVIDENCE: The document remains complete, with AC-31 ticked and the previous evidence and residuals retained. Its normative baseline now includes the settings-lock policy at Design:651-654 and the environment-based plugin handoff at Design:662-665, addressing omissions recorded in R-63. The latest acceptance still names R-55. The pinned feature-document standard requires resetting every criterion's tick, evidence and residual on a normative revision and obtaining acceptance for the changed baseline. Its next rules return none for complete, so this state bypasses the revised feature's acceptance and implementation route.
+PROPOSAL: Resolve the revision's lifecycle state under the pinned standard before proceeding, using a new feature for any added scope. Reset the criterion state and obtain fresh acceptance for the changed baseline.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope / profile compatibility and OS adapters; Design / Behavior, identity and local state; Acceptance Criteria / AC-14, AC-19; Test Plan / AC-14, AC-19
+EVIDENCE: The preserved portable-profile contract prohibits broadening access (portable-profiles.spec.md:106-108). AttachedFileWriter.swift:41-61 preserves Linux mode bits but replaces the original ACL with the temporary file's inherited ACL. An isolated native probe of that syscall sequence retained mode 0640 while replacing the ACL with the directory default. Under Linux's [ACL rules](https://man7.org/linux/man-pages/man5/acl.5.html), restoring the group mask can enable inherited named-user grants absent from the original file. On Windows, line 29 uses REPLACEFILE_IGNORE_MERGE_ERRORS; Microsoft's [ReplaceFileW contract](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew) explicitly permits success without preserving ACLs under that flag. The proof rows do not require checking access throughout staging or after replacement. These conclusions concern the selected implementation and API contracts; no native Windows execution was observed.
+PROPOSAL: Specify protected staging and fail-closed preservation of the original file's security metadata, or refusal when that cannot be guaranteed. Add native cases with a restricted file inside a more broadly accessible directory, checking temporary files and the final file.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / existing profile behavior; Design / Behavior, identity and local state; Acceptance Criteria / AC-14; Test Plan / AC-14
+EVIDENCE: PortableProfileFiles.swift:15-18 reads through filesystem links and reports writability, but save at lines 21-29 never checks writability. AttachedFileWriter.swift:60-61 can replace a read-only Linux file when its directory is writable. The existing CFG-06 test explicitly requires read-only and symbolic-link refusal, but it tests macOS ProfileFileIO. The portable writer tests cover ordinary modes and content conflicts, not these refusal cases. AC-14's generic instruction to repeat native permission/rename cases can therefore pass while Windows/Linux omit preserved behavior.
+PROPOSAL: Name native read-only, symbolic-link, hard-link and reparse-point refusal cases in AC-14's proof, using the actual helper profile-file adapter. Require unchanged destination bytes and no successful save when a case is refused.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: Review Log / table rows R-62 and R-63
+EVIDENCE: Blank lines at 1506 and 1508 separate R-62 and R-63 from the Review Log table. Markdown renders them as standalone paragraphs rather than rows under the table's column headings.
+PROPOSAL: Remove the intervening blank lines so both records belong to the existing table.
 
 ## Sources
 

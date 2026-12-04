@@ -55,7 +55,8 @@ struct InstallationCheckLaunchTests {
             *) exit 3 ;;
         esac
         """
-        try Data(script.utf8).write(to: plugin)
+        // Avoid leaving a writable descriptor inherited by another test starting a subprocess.
+        try BrowserPrivateFiles.write(Data(script.utf8), to: plugin)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: plugin.path)
         let tunnel = ProcessTunnelProvider(pluginPath: { plugin.path })
         let session = SSMSessionResponse(sessionId: "test-session", streamUrl: "wss://example.invalid", tokenValue: token)

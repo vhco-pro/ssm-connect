@@ -9,9 +9,9 @@ package struct SSMSessionResponse: Equatable, Sendable {
     package let streamUrl: String
     package let tokenValue: String
 
-    /// JSON the plugin expects as its first argument: `{"SessionId","StreamUrl","TokenValue"}`.
+    /// JSON the plugin reads from its environment: `{"SessionId","StreamUrl","TokenValue"}`.
     package func pluginSessionJSON() throws -> String {
-        // Use ordered, explicit keys (the plugin matches on these exact PascalCase names).
+        // The plugin matches these exact PascalCase names.
         let object: [String: String] = [
             "SessionId": sessionId,
             "StreamUrl": streamUrl,
