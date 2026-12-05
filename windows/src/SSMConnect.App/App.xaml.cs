@@ -28,7 +28,7 @@ public partial class App : Application
         instance = SingleInstance.TryAcquire("SSMConnect-" + Environment.UserName);
         if (instance is null) { Shutdown(); return; }
         var helperPath = Path.Combine(AppContext.BaseDirectory, "SSMConnectHelper.exe");
-        host = new HelperHost(new JobHelperSpawner(helperPath), HelperBuild.Current, HelperHostLimits.Default, TimeProvider.System);
+        host = new HelperHost(new JobHelperSpawner(helperPath, HelperBuild.Current), HelperBuild.Current, HelperHostLimits.Default, TimeProvider.System);
         tray = new TrayIcon();
         sessionEnd = new SessionEndWindow(() => { StopHelper(); Shutdown(); });
         platform = new WindowsShellPlatform(
@@ -45,8 +45,8 @@ public partial class App : Application
             var attached = draft is not null && shell.Files.OfType<System.Text.Json.Nodes.JsonObject>().Any(f => (string?)f["id"] == (string?)draft["id"]);
             new ProfileEditorWindow(shell, draft ?? [], attached).Show();
         };
-        shell.StateChanged += () => Dispatcher.Invoke(UpdateTray);
-        host.StatusChanged += () => Dispatcher.Invoke(UpdateTray);
+        shell.StateChanged += () => Dispatcher.BeginInvoke(UpdateTray);
+        host.StatusChanged += () => Dispatcher.BeginInvoke(UpdateTray);
         tray.ContextMenuRequested += () => TrayMenuPlacement.ShowAtCursor(menu);
         // A click on the tray icon is Connect, as the first macOS action, when macOS would offer it.
         tray.PrimaryActionRequested += () => _ = shell.TriggerAsync("menucontent-button-machine-actiontitle");

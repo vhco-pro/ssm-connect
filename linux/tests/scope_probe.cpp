@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
         out << getpid() << Qt::endl;
         const QString scope = ssmconnect::ensureOwnScope();
         if (scope.isEmpty()) return 1;
-        auto *spawner = new ssmconnect::SystemdHelperSpawner(arguments.value(2), scope, {"--spawn-child"}, &app);
+        auto *spawner = new ssmconnect::SystemdHelperSpawner(arguments.value(2), scope, {"--spawn-child"}, "test-build", &app);
         auto *connection = spawner->start();
         if (!connection) return 1;
         QObject::connect(connection, &ssmconnect::HelperConnection::received, &app, [&](const QByteArray &line) {

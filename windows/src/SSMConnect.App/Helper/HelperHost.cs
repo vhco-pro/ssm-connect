@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -31,6 +32,11 @@ public interface IHelperSpawner
 
 public enum HelperHostStatus { Starting, Ready, Unavailable, Updated, Stopped }
 
+internal sealed class HelperStartException(HelperHostStatus status, string message) : Exception(message)
+{
+    public HelperHostStatus Status { get; } = status;
+}
+
 public enum HelperOutcome { Completed, Failed, Cancelled, Rejected, CoreStopped }
 
 public sealed record HelperResult(HelperOutcome Outcome, string? Code, string? Message, IReadOnlyDictionary<string, string> Value)
@@ -54,6 +60,7 @@ public sealed class HelperHost
 {
     public const string UnavailableMessage = "SSM Connect core unavailable";
     public const string UpdatedMessage = "SSM Connect was updated; restart it.";
+    internal const string RemovedMessage = "SSM Connect was removed; quit it.";
 
     sealed class Pending(TaskCompletionSource<HelperResult> completion, IHelperConnection connection)
     {
@@ -68,9 +75,10 @@ public sealed class HelperHost
     readonly TimeProvider time;
     readonly object gate = new();
     readonly Dictionary<string, Pending> pending = [];
-    readonly HashSet<IHelperConnection> stopped = [];
+    readonly Dictionary<IHelperConnection, TaskCompletionSource> stopped = [];
     readonly HashSet<IHelperConnection> handshaken = [];
     IHelperConnection? current;
+    TaskCompletionSource? spawning;
     TaskCompletionSource<JsonObject?>? handshake;
     ITimer? heartbeatTimer;
     int heartbeatSent;
@@ -91,6 +99,11 @@ public sealed class HelperHost
     public string? StatusMessage { get; private set; }
     public int AutomaticRestartsAvailable { get; private set; } = 1;
 
+    internal bool CanRetry
+    {
+        get { lock (gate) return !shuttingDown && current is null && spawning is null && Status == HelperHostStatus.Unavailable; }
+    }
+
     /// <summary>Heartbeats the current helper has answered (for tests).</summary>
     internal int HeartbeatsAnswered { get { lock (gate) return heartbeatAnswered; } }
 
@@ -109,14 +122,17 @@ public sealed class HelperHost
     /// </summary>
     public async Task ShutdownAsync(TimeSpan grace)
     {
-        IHelperConnection? connection;
+        Task? starting;
         lock (gate)
         {
             shuttingDown = true;
-            connection = current;
+            starting = spawning?.Task;
             heartbeatTimer?.Dispose();
             heartbeatTimer = null;
         }
+        if (starting is not null) await starting;
+        IHelperConnection? connection;
+        lock (gate) connection = current;
         if (connection is null) return;
         await WriteAsync(connection, new JsonObject { ["type"] = "shutdown" });
         await Task.WhenAny(connection.Exited, Task.Delay(grace, time));
@@ -124,15 +140,7 @@ public sealed class HelperHost
     }
 
     /// <summary>Starts one new helper under the same rules, restoring the automatic restart.</summary>
-    public Task RetryAsync()
-    {
-        lock (gate)
-        {
-            if (shuttingDown || Status is HelperHostStatus.Ready or HelperHostStatus.Updated) return Task.CompletedTask;
-            AutomaticRestartsAvailable = 1;
-        }
-        return LaunchAsync();
-    }
+    public Task RetryAsync() => LaunchAsync(retry: true);
 
     /// <summary>
     /// Sends a command and waits for its one terminal result. Cancelling the token sends a cancel;
@@ -177,17 +185,34 @@ public sealed class HelperHost
         if (unconfirmed) await StopAsync(connection);
     }
 
-    async Task LaunchAsync()
+    async Task LaunchAsync(bool retry = false)
     {
         IHelperConnection connection;
         TaskCompletionSource<JsonObject?> answer;
+        TaskCompletionSource started;
         lock (gate)
         {
+            if (shuttingDown || current is not null || spawning is not null || Status == HelperHostStatus.Updated) return;
+            if (retry && Status != HelperHostStatus.Unavailable) return;
+            if (retry) AutomaticRestartsAvailable = 1;
+            spawning = started = new(TaskCreationOptions.RunContinuationsAsynchronously);
             SetStatus(HelperHostStatus.Starting, null);
             answer = new TaskCompletionSource<JsonObject?>(TaskCreationOptions.RunContinuationsAsynchronously);
             handshake = answer;
         }
-        connection = await spawner.StartAsync(CancellationToken.None);
+        try { connection = await spawner.StartAsync(CancellationToken.None); }
+        catch (Exception error) when (error is HelperStartException or Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            lock (gate)
+            {
+                spawning = null;
+                if (shuttingDown) SetStatus(HelperHostStatus.Stopped, null);
+                else if (error is HelperStartException startError) SetStatus(startError.Status, startError.Message);
+                else SetStatus(HelperHostStatus.Unavailable, UnavailableMessage);
+            }
+            started.TrySetResult();
+            return;
+        }
         lock (gate) { current = connection; heartbeatSent = 0; heartbeatAnswered = 0; }
         var reading = Task.Run(() => ReadAsync(connection, answer));
         // The reader ends at stdout EOF, after every frame the helper wrote. A descendant can keep
@@ -200,6 +225,15 @@ public sealed class HelperHost
             await StopAsync(connection);
         }, TaskScheduler.Default).Unwrap();
 
+        bool handshakeAllowed;
+        lock (gate)
+        {
+            handshakeAllowed = !shuttingDown && current == connection && !stopped.ContainsKey(connection);
+            spawning = null;
+        }
+        started.TrySetResult();
+        if (!handshakeAllowed) return;
+
         // The handshake limit runs from before the hello is written.
         var timeout = Task.Delay(limits.Handshake, time);
         await WriteAsync(connection, new JsonObject { ["type"] = "hello", ["build"] = build, ["protocolVersion"] = 1 });
@@ -210,7 +244,7 @@ public sealed class HelperHost
             case "welcome":
                 lock (gate)
                 {
-                    if (current != connection || stopped.Contains(connection)) return;
+                    if (current != connection || stopped.ContainsKey(connection) || shuttingDown) return;
                     handshaken.Add(connection);
                     healthySince = time.GetUtcNow();
                     SetStatus(HelperHostStatus.Ready, null);
@@ -312,13 +346,24 @@ public sealed class HelperHost
     }
 
     /// <summary>Handles a helper that stopped, once per helper.</summary>
-    async Task StopAsync(IHelperConnection connection)
+    Task StopAsync(IHelperConnection connection)
+    {
+        TaskCompletionSource done;
+        lock (gate)
+        {
+            if (stopped.TryGetValue(connection, out var existing)) return existing.Task;
+            done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            stopped.Add(connection, done);
+        }
+        return StopOnceAsync(connection, done);
+    }
+
+    async Task StopOnceAsync(IHelperConnection connection, TaskCompletionSource done)
     {
         List<Pending> failed;
         bool restart;
         lock (gate)
         {
-            if (!stopped.Add(connection)) return;
             failed = pending.Where(p => p.Value.Connection == connection).Select(p => p.Value).ToList();
             foreach (var key in pending.Where(p => p.Value.Connection == connection).Select(p => p.Key).ToList()) pending.Remove(key);
             if (current == connection) { heartbeatTimer?.Dispose(); heartbeatTimer = null; }
@@ -331,13 +376,31 @@ public sealed class HelperHost
                 SetStatus(shuttingDown ? HelperHostStatus.Stopped : HelperHostStatus.Starting, null);
         }
         foreach (var entry in failed) entry.Completion.TrySetResult(HelperResult.CoreStopped);
-        await spawner.TerminateAndWaitEmptyAsync(connection, CancellationToken.None);
-        await connection.DisposeAsync();
-        bool isCurrent;
-        lock (gate) isCurrent = current == connection;
-        if (!isCurrent) return;
+        try
+        {
+            await spawner.TerminateAndWaitEmptyAsync(connection, CancellationToken.None);
+            await connection.DisposeAsync();
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            lock (gate)
+                if (current == connection && !shuttingDown)
+                    SetStatus(HelperHostStatus.Unavailable, "SSM Connect could not confirm that its previous helper stopped. Quit and reopen SSM Connect.");
+            done.TrySetResult();
+            return;
+        }
+        lock (gate)
+        {
+            if (current == connection)
+            {
+                current = null;
+                restart &= !shuttingDown;
+                if (shuttingDown && Status != HelperHostStatus.Updated) SetStatus(HelperHostStatus.Stopped, null);
+                else if (!restart && Status != HelperHostStatus.Updated) SetStatus(HelperHostStatus.Unavailable, UnavailableMessage);
+            }
+        }
+        done.TrySetResult();
         if (restart) await LaunchAsync();
-        else lock (gate) if (Status != HelperHostStatus.Updated && !shuttingDown) SetStatus(HelperHostStatus.Unavailable, UnavailableMessage);
     }
 
     static readonly UTF8Encoding Utf8 = new(false);

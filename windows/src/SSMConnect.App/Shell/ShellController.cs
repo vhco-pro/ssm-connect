@@ -20,6 +20,8 @@ public sealed class ShellController
     readonly IShellPlatform platform;
     readonly Dictionary<string, string> states = [];
 
+    internal bool CanRetryCore => host.CanRetry;
+
     public ShellController(HelperHost host, IShellPlatform platform)
     {
         this.host = host;

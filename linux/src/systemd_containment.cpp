@@ -10,7 +10,9 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <cerrno>
 #include <utility>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace ssmconnect {
@@ -170,12 +172,34 @@ QString ensureOwnScope() {
     return ownedScope;
 }
 
-SystemdHelperSpawner::SystemdHelperSpawner(QString helperPath, QString shellScope, QStringList arguments, QObject *parent)
-    : QObject(parent), helperPath_(std::move(helperPath)), shellScope_(std::move(shellScope)), arguments_(std::move(arguments)) {}
+SystemdHelperSpawner::SystemdHelperSpawner(QString helperPath, QString shellScope, QStringList arguments, QString build, QObject *parent)
+    : QObject(parent), helperPath_(std::move(helperPath)), shellScope_(std::move(shellScope)), arguments_(std::move(arguments)),
+      buildMarker_("ssm-connect-build:" + build.toUtf8() + ';') {}
+
+bool SystemdHelperSpawner::checkInstalledBuild() {
+    struct stat info;
+    if (::stat(QFile::encodeName(helperPath_).constData(), &info) == -1) {
+        if (errno == ENOENT || errno == ENOTDIR) startFailure_ = HelperStartFailure::Removed;
+        return false;
+    }
+    QFile file(helperPath_);
+    if (!S_ISREG(info.st_mode) || !file.open(QIODevice::ReadOnly)) return false;
+    QByteArray bytes;
+    while (!file.atEnd()) {
+        bytes += file.read(64 * 1024);
+        if (file.error() != QFileDevice::NoError) return false;
+        if (bytes.contains(buildMarker_)) return true;
+        bytes = bytes.right(buildMarker_.size() - 1);
+    }
+    startFailure_ = HelperStartFailure::Updated;
+    return false;
+}
 
 HelperConnection *SystemdHelperSpawner::start() {
+    startFailure_ = HelperStartFailure::Unavailable;
     if (shellScope_.isEmpty()) shellScope_ = ensureOwnScope();
     if (shellScope_.isEmpty()) return nullptr;
+    if (!checkInstalledBuild()) return nullptr;
     const QString unit = QStringLiteral("ssm-connect-helper-%1.service").arg(uuid());
     auto *process = new QProcess;
     // Diagnostics go to the shell's own standard error, never into the protocol stream.

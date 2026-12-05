@@ -49,11 +49,14 @@ signals:
     void exited();
 };
 
+enum class HelperStartFailure { Unavailable, Updated, Removed };
+
 /// Starts helpers, each in its own container, and ends a container completely.
 class HelperSpawner {
 public:
     virtual ~HelperSpawner() = default;
     virtual HelperConnection *start() = 0;
+    virtual HelperStartFailure startFailure() const { return HelperStartFailure::Unavailable; }
     /// Ends every process in the helper's container and calls `done` once none remain.
     virtual void terminateAndWaitEmpty(HelperConnection *connection, std::function<void()> done) = 0;
 };

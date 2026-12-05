@@ -8,6 +8,10 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--build-marker") == 0) {
+        std::puts("ssm-connect-build:test-build;");
+        return 0;
+    }
     bool spawnChild = argc > 1 && std::strcmp(argv[1], "--spawn-child") == 0;
     if (spawnChild) {
         pid_t child = fork();

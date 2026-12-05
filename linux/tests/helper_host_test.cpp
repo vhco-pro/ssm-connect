@@ -38,6 +38,8 @@ using namespace std::chrono_literals;
 
 using namespace ssmconnect::testing;
 
+static const QString FakeExecutableBuild = QStringLiteral("test-build");
+
 class HelperHostTest : public QObject {
     Q_OBJECT
 
@@ -288,7 +290,7 @@ private slots:
         qputenv("PATH", QFile::encodeName(tools.path()) + ':' + path);
         qputenv("SSM_TEST_TOOLS", QFile::encodeName(tools.path()));
         qputenv("SSM_TEST_TIMEOUT", timeout ? "yes" : "no");
-        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, "owned-test.scope", {});
+        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, "owned-test.scope", {}, FakeExecutableBuild);
         auto *connection = spawner.start();
         QVERIFY(connection);
         bool empty = false;
@@ -299,6 +301,23 @@ private slots:
         QVERIFY(success.open(QIODevice::WriteOnly));
         success.close();
         QTRY_VERIFY_WITH_TIMEOUT(empty, 8000);
+    }
+
+    void aReplacedOrRemovedHelperIsRefusedBeforeStartingItsService() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ManualClock clock;
+        SystemdHelperSpawner mismatched(FAKE_HELPER_PATH, "owned-test.scope", {}, "old-build");
+        HelperHost replaced(mismatched, "old-build", limits(), clock);
+        replaced.start();
+        QCOMPARE(replaced.status(), HelperHostStatus::Updated);
+        QCOMPARE(replaced.statusMessage(), HelperHost::UpdatedMessage);
+
+        SystemdHelperSpawner missing(directory.filePath("removed-helper"), "owned-test.scope", {}, Build);
+        HelperHost removed(missing, Build, limits(), clock);
+        removed.start();
+        QCOMPARE(removed.status(), HelperHostStatus::Updated);
+        QCOMPARE(removed.statusMessage(), QStringLiteral("SSM Connect was removed; quit it."));
     }
 };
 
@@ -352,8 +371,9 @@ private slots:
     void theHelperIsTheMainProcessOfATransientServiceBoundToTheShellScope() {
         const QString scope = ensureOwnScope();
         QVERIFY2(scope.endsWith(".scope"), qPrintable(scope));
-        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, scope, {});
+        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, scope, {}, FakeExecutableBuild);
         auto *connection = spawner.start();
+        QVERIFY(connection);
         QSignalSpy started(connection, &HelperConnection::received);
         QVERIFY(started.wait(10000));
         const qint64 helper = QJsonDocument::fromJson(started.at(0).at(0).toByteArray()).object()
@@ -377,8 +397,9 @@ private slots:
 
     // The host writes its hello as soon as it has started the helper, before the process is running.
     void aHelloSentRightAfterStartReachesTheHelper() {
-        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, ensureOwnScope(), {});
+        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, ensureOwnScope(), {}, FakeExecutableBuild);
         auto *connection = spawner.start();
+        QVERIFY(connection);
         QSignalSpy received(connection, &HelperConnection::received);
         connection->send(R"({"type":"hello","build":"test-build","protocolVersion":1})");
         QTRY_VERIFY_WITH_TIMEOUT(std::any_of(received.cbegin(), received.cend(), [](const QList<QVariant> &frame) {
@@ -401,8 +422,9 @@ private slots:
     }
 
     void stoppingTheUnitEndsEveryDescendantBeforeItReportsEmpty() {
-        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, ensureOwnScope(), {"--spawn-child"});
+        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, ensureOwnScope(), {"--spawn-child"}, FakeExecutableBuild);
         auto *connection = spawner.start();
+        QVERIFY(connection);
         QSignalSpy started(connection, &HelperConnection::received);
         QVERIFY(started.wait(10000));
         const QJsonObject fields = QJsonDocument::fromJson(started.at(0).at(0).toByteArray()).object().value("fields").toObject();

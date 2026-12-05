@@ -117,6 +117,7 @@ public sealed class HelperHostTests
     {
         public readonly List<string> Log = [];
         public readonly List<FakeHelper> Started = [];
+        public Task? CleanupGate { get; init; }
 
         public Task<IHelperConnection> StartAsync(CancellationToken cancellationToken)
         {
@@ -128,6 +129,7 @@ public sealed class HelperHostTests
         public async Task TerminateAndWaitEmptyAsync(IHelperConnection connection, CancellationToken cancellationToken)
         {
             lock (Log) Log.Add($"terminate {Started.IndexOf((FakeHelper)connection) + 1}");
+            if (CleanupGate is { } wait) await wait;
             ((FakeHelper)connection).Exit();
             await connection.Exited;
             lock (Log) Log.Add($"empty {Started.IndexOf((FakeHelper)connection) + 1}");
@@ -251,6 +253,69 @@ public sealed class HelperHostTests
         await host.RetryAsync();
         Assert.Equal(HelperHostStatus.Ready, host.Status);
         Assert.Equal(3, spawner.Started.Count);
+    }
+
+    [Fact]
+    public async Task ManualRetryCannotStartAnotherHelperWhileTheOldJobIsBeingEmptied()
+    {
+        var empty = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var spawner = new FakeSpawner(() => new FakeHelper()) { CleanupGate = empty.Task };
+        var host = Host(spawner, new FakeTimeProvider());
+        await host.StartAsync();
+        spawner.Started[0].Exit();
+        try
+        {
+            await Eventually(() => { lock (spawner.Log) return spawner.Log.Contains("terminate 1"); });
+            await host.RetryAsync().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await host.RetryAsync().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Single(spawner.Started);
+        }
+        finally
+        {
+            empty.TrySetResult();
+        }
+        await Eventually(() => host.Status == HelperHostStatus.Ready);
+        Assert.Equal(["start 1", "terminate 1", "empty 1", "start 2"], spawner.Log);
+    }
+
+    [Fact]
+    public async Task AProcessStartFailureShowsUnavailableAndCanBeRetried()
+    {
+        var attempts = 0;
+        var spawner = new FakeSpawner(() => ++attempts == 1
+            ? throw new System.ComponentModel.Win32Exception("The helper is blocked.") : new FakeHelper());
+        var host = Host(spawner, new FakeTimeProvider());
+        await host.StartAsync();
+        Assert.Equal(HelperHostStatus.Unavailable, host.Status);
+        Assert.Equal(HelperHost.UnavailableMessage, host.StatusMessage);
+        await host.RetryAsync();
+        Assert.Equal(HelperHostStatus.Ready, host.Status);
+        Assert.Single(spawner.Started);
+    }
+
+    [Fact]
+    public async Task ReplacedAndRemovedHelpersAreReportedWithoutStartingAProcess()
+    {
+        var directory = Directory.CreateTempSubdirectory("ssm-build-check-");
+        try
+        {
+            var helper = Path.Combine(directory.FullName, "helper.exe");
+            await File.WriteAllTextAsync(helper, "ssm-connect-build:newer-build;", TestContext.Current.CancellationToken);
+            var replaced = new HelperHost(new JobHelperSpawner(helper, Build), Build, Limits, new FakeTimeProvider());
+            await replaced.StartAsync();
+            Assert.Equal(HelperHostStatus.Updated, replaced.Status);
+            Assert.Equal(HelperHost.UpdatedMessage, replaced.StatusMessage);
+
+            File.Delete(helper);
+            var removed = new HelperHost(new JobHelperSpawner(helper, Build), Build, Limits, new FakeTimeProvider());
+            await removed.StartAsync();
+            Assert.Equal(HelperHostStatus.Updated, removed.Status);
+            Assert.Equal(HelperHost.RemovedMessage, removed.StatusMessage);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]

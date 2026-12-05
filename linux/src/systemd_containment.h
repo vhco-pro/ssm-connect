@@ -26,18 +26,22 @@ QString ensureOwnScope();
 class SystemdHelperSpawner : public QObject, public HelperSpawner {
     Q_OBJECT
 public:
-    SystemdHelperSpawner(QString helperPath, QString shellScope, QStringList arguments, QObject *parent = nullptr);
+    SystemdHelperSpawner(QString helperPath, QString shellScope, QStringList arguments, QString build, QObject *parent = nullptr);
 
     HelperConnection *start() override;
+    HelperStartFailure startFailure() const override { return startFailure_; }
     void terminateAndWaitEmpty(HelperConnection *connection, std::function<void()> done) override;
 
     /// The helper unit of a connection this spawner started.
     QString unitFor(HelperConnection *connection) const { return units_.value(connection); }
 
 private:
+    bool checkInstalledBuild();
     QString helperPath_;
     QString shellScope_;
     QStringList arguments_;
+    QByteArray buildMarker_;
+    HelperStartFailure startFailure_ = HelperStartFailure::Unavailable;
     QHash<HelperConnection *, QString> units_;
 };
 

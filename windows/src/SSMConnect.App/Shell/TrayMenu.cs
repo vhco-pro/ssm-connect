@@ -41,6 +41,7 @@ public static class TrayMenu
 
         void Refresh()
         {
+            retryItem.IsEnabled = controller.CanRetryCore;
             foreach (var item in items)
             {
                 var itemId = (string)item.Tag;

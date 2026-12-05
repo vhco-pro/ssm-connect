@@ -73,7 +73,11 @@ void HelperHost::launch() {
     HelperConnection *connection = spawner_.start();
     current_ = connection;
     if (!connection) {
-        setStatus(HelperHostStatus::Unavailable, UnavailableMessage);
+        switch (spawner_.startFailure()) {
+        case HelperStartFailure::Unavailable: setStatus(HelperHostStatus::Unavailable, UnavailableMessage); break;
+        case HelperStartFailure::Updated: setStatus(HelperHostStatus::Updated, UpdatedMessage); break;
+        case HelperStartFailure::Removed: setStatus(HelperHostStatus::Updated, QStringLiteral("SSM Connect was removed; quit it.")); break;
+        }
         return;
     }
     heartbeatSent_ = 0;

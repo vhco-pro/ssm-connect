@@ -33,7 +33,7 @@ int main(int argc, char **argv) {
 
     // The helper is installed beside the shell's private files, not on PATH.
     const QString helper = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../libexec/ssm-connect/SSMConnectHelper"));
-    SystemdHelperSpawner spawner(QDir::cleanPath(helper), {}, {});
+    SystemdHelperSpawner spawner(QDir::cleanPath(helper), {}, {}, QStringLiteral(SSM_CONNECT_BUILD));
     SystemClock clock;
     HelperHost host(spawner, QStringLiteral(SSM_CONNECT_BUILD), HelperHostLimits{}, clock);
 

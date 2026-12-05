@@ -19,7 +19,11 @@ public sealed partial class JobObject : IDisposable
         var information = new JobObjectExtendedLimitInformation { BasicLimitInformation = new JobObjectBasicLimitInformation { LimitFlags = KillOnJobClose } };
         var size = Marshal.SizeOf<JobObjectExtendedLimitInformation>();
         if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformationClass, ref information, (uint)size))
-            throw new InvalidOperationException($"SetInformationJobObject failed: {Marshal.GetLastWin32Error()}");
+        {
+            var error = Marshal.GetLastWin32Error();
+            CloseHandle(handle);
+            throw new InvalidOperationException($"SetInformationJobObject failed: {error}");
+        }
     }
 
     public void Assign(Process process)
