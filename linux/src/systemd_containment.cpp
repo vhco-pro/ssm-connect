@@ -5,10 +5,12 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
 
+#include <utility>
 #include <unistd.h>
 
 namespace ssmconnect {
@@ -24,6 +26,74 @@ QString run(const QString &program, const QStringList &arguments, int timeoutMs 
     if (!process.waitForFinished(timeoutMs) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) return {};
     return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
 }
+
+/// Stop the service and wait for systemd to confirm it is unloaded or inactive and dead.
+/// A lost session bus, malformed reply or timed-out command leaves cleanup pending.
+class UnitCleanup : public QObject {
+public:
+    UnitCleanup(QString unit, std::function<void()> done, QObject *parent)
+        : QObject(parent), unit_(std::move(unit)), done_(std::move(done)) {
+        deadline_.setSingleShot(true);
+        retry_.setSingleShot(true);
+        connect(&deadline_, &QTimer::timeout, &process_, &QProcess::kill);
+        connect(&retry_, &QTimer::timeout, this, [this] { start(); });
+        connect(&process_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+            finished(status == QProcess::NormalExit && code == 0);
+        });
+        connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) finished(false);
+        });
+    }
+
+    void start() {
+        if (stopAccepted_) check();
+        else run({"stop", "--no-block", unit_}, true);
+    }
+
+private:
+    void run(const QStringList &arguments, bool stopping) {
+        stopping_ = stopping;
+        deadline_.start(5000);
+        process_.start(QStringLiteral("systemctl"), QStringList{"--user"} + arguments);
+    }
+
+    void check() {
+        run({"list-units", "--all", "--no-legend", "--plain", "--no-pager", "--full", unit_}, false);
+    }
+
+    bool unitIsEmpty(const QString &reply) const {
+        if (reply.isEmpty()) return true;
+        if (reply.contains('\n')) return false;
+        const QStringList fields = reply.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        return fields.size() >= 4 && fields[0] == unit_ && fields[1] == "loaded"
+            && fields[2] == "inactive" && fields[3] == "dead";
+    }
+
+    void finished(bool success) {
+        deadline_.stop();
+        const QString reply = QString::fromUtf8(process_.readAllStandardOutput()).trimmed();
+        process_.readAllStandardError();
+        if (stopping_) {
+            stopAccepted_ = success;
+            check();
+            return;
+        }
+        if (success && unitIsEmpty(reply)) {
+            deleteLater();
+            done_();
+            return;
+        }
+        retry_.start(250);
+    }
+
+    const QString unit_;
+    std::function<void()> done_;
+    QProcess process_;
+    QTimer deadline_;
+    QTimer retry_;
+    bool stopping_ = false;
+    bool stopAccepted_ = false;
+};
 
 /// A helper running under `setpriv ... systemd-run --pipe`: frames go to its standard input and come back,
 /// one per line, from its standard output. It ends when systemd-run reports the service gone.
@@ -43,6 +113,9 @@ public:
     void send(const QByteArray &line) override {
         if (process_->state() != QProcess::NotRunning) process_->write(line + '\n');
     }
+
+    bool launcherStopped() const { return process_->state() == QProcess::NotRunning; }
+    void stopLauncher() { process_->kill(); }
 
     void end() {
         if (ended_) return;
@@ -79,8 +152,8 @@ QString currentUnit() {
 }
 
 QString ensureOwnScope() {
-    const QString unit = currentUnit();
-    if (unit.endsWith(QStringLiteral(".scope"))) return unit;
+    static QString ownedScope;
+    if (!ownedScope.isEmpty() && currentUnit() == ownedScope) return ownedScope;
     const QString scope = QStringLiteral("app-ssm-connect-%1.scope").arg(uuid());
     // Manager.StartTransientUnit(name, mode, properties a(sv), aux a(sa(sv))) with this process.
     const QString job = run(QStringLiteral("busctl"),
@@ -92,13 +165,17 @@ QString ensureOwnScope() {
     QElapsedTimer waited;
     waited.start();
     while (currentUnit() != scope && waited.elapsed() < 5000) QThread::msleep(20);
-    return currentUnit() == scope ? scope : QString();
+    if (currentUnit() != scope) return {};
+    ownedScope = scope;
+    return ownedScope;
 }
 
 SystemdHelperSpawner::SystemdHelperSpawner(QString helperPath, QString shellScope, QStringList arguments, QObject *parent)
     : QObject(parent), helperPath_(std::move(helperPath)), shellScope_(std::move(shellScope)), arguments_(std::move(arguments)) {}
 
 HelperConnection *SystemdHelperSpawner::start() {
+    if (shellScope_.isEmpty()) shellScope_ = ensureOwnScope();
+    if (shellScope_.isEmpty()) return nullptr;
     const QString unit = QStringLiteral("ssm-connect-helper-%1.service").arg(uuid());
     auto *process = new QProcess;
     // Diagnostics go to the shell's own standard error, never into the protocol stream.
@@ -110,7 +187,7 @@ HelperConnection *SystemdHelperSpawner::start() {
                           "--description=SSM Connect helper",
                           "--property=BindsTo=" + shellScope_, "--property=After=" + shellScope_,
                           // A hung helper gets SIGTERM, then SIGKILL five seconds later.
-                          "--property=TimeoutStopSec=5", "--", helperPath_};
+                          "--property=TimeoutStopSec=5", "--property=KillMode=control-group", "--", helperPath_};
     arguments += arguments_;
     auto *connection = new PipeConnection(process);
     connection->setParent(this);
@@ -120,28 +197,20 @@ HelperConnection *SystemdHelperSpawner::start() {
 }
 
 void SystemdHelperSpawner::terminateAndWaitEmpty(HelperConnection *connection, std::function<void()> done) {
-    const QString unit = units_.value(connection);
-    auto *stop = new QProcess(this);
-    // systemctl stop waits for the stop job: SIGTERM to every process in the unit, SIGKILL after
-    // TimeoutStopSec. The unit then reports inactive, or is gone once collected.
-    connect(stop, &QProcess::finished, this, [this, stop, unit, connection, done = std::move(done)] {
-        stop->deleteLater();
-        auto *poll = new QTimer(this);
-        poll->setInterval(100);
-        auto check = [this, poll, unit, connection, done] {
-            const QString state = run(QStringLiteral("systemctl"), {"--user", "show", unit, "--property=ActiveState", "--value"}, 5000);
-            if (!state.isEmpty() && state != "inactive" && state != "failed") return;
-            poll->stop();
-            poll->deleteLater();
-            static_cast<PipeConnection *>(connection)->end();
-            units_.remove(connection);
-            connection->deleteLater();
-            done();
-        };
-        connect(poll, &QTimer::timeout, this, check);
-        poll->start();
-    });
-    stop->start(QStringLiteral("systemctl"), {"--user", "stop", unit});
+    auto *cleanup = new UnitCleanup(units_.value(connection), [this, connection, done = std::move(done)] {
+        units_.remove(connection);
+        connection->deleteLater();
+        done();
+    }, this);
+    auto *pipe = static_cast<PipeConnection *>(connection);
+    if (pipe->launcherStopped()) {
+        cleanup->start();
+        return;
+    }
+    connect(pipe, &HelperConnection::exited, cleanup, [cleanup] {
+        cleanup->start();
+    }, Qt::SingleShotConnection);
+    pipe->stopLauncher();
 }
 
 } // namespace ssmconnect

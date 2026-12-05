@@ -22,7 +22,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
 
@@ -230,6 +232,74 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(spawner.log, QStringList({"start 1", "terminate 1", "empty 1"}));
     }
+
+    void manualRetryAndQuitWaitForTheOldUnit() {
+        class DelayedSpawner : public FakeSpawner {
+        public:
+            void terminateAndWaitEmpty(HelperConnection *, std::function<void()> done) override { empty = std::move(done); }
+            std::function<void()> empty;
+        };
+        ManualClock clock;
+        DelayedSpawner spawner;
+        HelperHost host(spawner, Build, limits(), clock);
+        host.start();
+        QTRY_COMPARE(host.status(), HelperHostStatus::Ready);
+        spawner.started[0]->exit();
+        QTRY_VERIFY(bool(spawner.empty));
+        QCOMPARE(host.status(), HelperHostStatus::Starting);
+        host.retry();
+        QCOMPARE(spawner.started.size(), size_t(1));
+        bool quit = false;
+        host.shutdown(5s, [&] { quit = true; });
+        QVERIFY(!quit);
+        spawner.empty();
+        QVERIFY(quit);
+        QCOMPARE(spawner.started.size(), size_t(1));
+    }
+
+    void failedOrTimedOutSystemdQueriesAreNotAnEmptyUnit_data() {
+        QTest::addColumn<bool>("timeout");
+        QTest::newRow("failed") << false;
+        QTest::newRow("timed-out") << true;
+    }
+
+    void failedOrTimedOutSystemdQueriesAreNotAnEmptyUnit() {
+        QFETCH(bool, timeout);
+        QTemporaryDir tools;
+        QVERIFY(tools.isValid());
+        auto executable = [&](const QString &name, const QByteArray &body) {
+            QFile script(tools.filePath(name));
+            return script.open(QIODevice::WriteOnly) && script.write(body) == body.size()
+                && script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        QVERIFY(executable("setpriv", "#!/bin/sh\nexit 0\n"));
+        QVERIFY(executable("systemctl", "#!/bin/sh\n"
+            "case \"$2\" in stop) exit 1 ;; is-system-running) exit 1 ;; esac\n"
+            "if [ -f \"$SSM_TEST_TOOLS/success\" ]; then exit 0; fi\n"
+            "touch \"$SSM_TEST_TOOLS/queried\"\n"
+            "if [ \"$SSM_TEST_TIMEOUT\" = yes ]; then exec /bin/sleep 30; fi\n"
+            "exit 1\n"));
+        const QByteArray path = qgetenv("PATH");
+        const auto restore = qScopeGuard([&] {
+            qputenv("PATH", path);
+            qunsetenv("SSM_TEST_TOOLS");
+            qunsetenv("SSM_TEST_TIMEOUT");
+        });
+        qputenv("PATH", QFile::encodeName(tools.path()) + ':' + path);
+        qputenv("SSM_TEST_TOOLS", QFile::encodeName(tools.path()));
+        qputenv("SSM_TEST_TIMEOUT", timeout ? "yes" : "no");
+        SystemdHelperSpawner spawner(FAKE_HELPER_PATH, "owned-test.scope", {});
+        auto *connection = spawner.start();
+        QVERIFY(connection);
+        bool empty = false;
+        spawner.terminateAndWaitEmpty(connection, [&] { empty = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(tools.filePath("queried")), 8000);
+        QVERIFY(!empty);
+        QFile success(tools.filePath("success"));
+        QVERIFY(success.open(QIODevice::WriteOnly));
+        success.close();
+        QTRY_VERIFY_WITH_TIMEOUT(empty, 8000);
+    }
 };
 
 namespace {
@@ -349,18 +419,33 @@ private slots:
 
     void killingTheShellEndsItsHelperUnitEvenWhenTheHelperIsStopped() {
         const QString shellScope = QStringLiteral("ssm-connect-test-shell-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        QProcess shell;
-        shell.start("systemd-run", {"--user", "--scope", "--quiet", "--unit=" + shellScope, SCOPE_PROBE_PATH, "shell", FAKE_HELPER_PATH});
-        QVERIFY(shell.waitForReadyRead(15000));
-        const QStringList words = QString::fromUtf8(shell.readLine()).trimmed().split(' ');
-        QCOMPARE(words.size(), qsizetype(2));
+        QProcess parent;
+        parent.start("systemd-run", {"--user", "--scope", "--quiet", "--unit=" + shellScope, "/bin/sh", "-c",
+            "\"$1\" shell \"$2\" & wait $!; read -r done", "ssm-connect-test", SCOPE_PROBE_PATH, FAKE_HELPER_PATH});
+        qint64 shell = 0;
+        const auto cleanup = qScopeGuard([&] {
+            if (shell > 0) ::kill(pid_t(shell), SIGKILL);
+            parent.closeWriteChannel();
+            if (!parent.waitForFinished(2000)) { parent.kill(); parent.waitForFinished(2000); }
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(parent.canReadLine(), 15000);
+        shell = parent.readLine().trimmed().toLongLong();
+        QVERIFY(shell > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(parent.canReadLine(), 15000);
+        const QStringList words = QString::fromUtf8(parent.readLine()).trimmed().split(' ');
+        QCOMPARE(words.size(), qsizetype(3));
         const QString unit = words[0];
         const qint64 helper = words[1].toLongLong();
-        QVERIFY(unitProperty(unit, "BindsTo").split(' ').contains(shellScope + ".scope"));
+        const qint64 child = words[2].toLongLong();
+        QVERIFY(helper > 0 && child > 0);
+        const QString ownedScope = unitOf(shell);
+        QVERIFY2(ownedScope.startsWith("app-ssm-connect-") && ownedScope.endsWith(".scope"), qPrintable(ownedScope));
+        QVERIFY(unitProperty(unit, "BindsTo").split(' ').contains(ownedScope));
         QVERIFY(::kill(pid_t(helper), SIGSTOP) == 0);
-        shell.kill();
-        shell.waitForFinished(5000);
-        QTRY_VERIFY_WITH_TIMEOUT(unitGone(unit) && !processAlive(helper), 10000);
+        QVERIFY(::kill(pid_t(shell), SIGKILL) == 0);
+        shell = 0;
+        QTRY_VERIFY_WITH_TIMEOUT(unitGone(unit) && !processAlive(helper) && !processAlive(child), 10000);
+        QCOMPARE(unitProperty(shellScope + ".scope", "ActiveState"), QStringLiteral("active"));
     }
 
     void aSecondInstanceActivatesTheFirst() {

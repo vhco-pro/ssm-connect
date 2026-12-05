@@ -63,7 +63,7 @@ HelperHost::HelperHost(HelperSpawner &spawner, QString build, HelperHostLimits l
 void HelperHost::start() { launch(); }
 
 void HelperHost::retry() {
-    if (shuttingDown_ || status_ == HelperHostStatus::Ready || status_ == HelperHostStatus::Updated) return;
+    if (shuttingDown_ || current_ || status_ == HelperHostStatus::Updated) return;
     restartsAvailable_ = 1;
     launch();
 }
@@ -72,6 +72,10 @@ void HelperHost::launch() {
     setStatus(HelperHostStatus::Starting, {});
     HelperConnection *connection = spawner_.start();
     current_ = connection;
+    if (!connection) {
+        setStatus(HelperHostStatus::Unavailable, UnavailableMessage);
+        return;
+    }
     heartbeatSent_ = 0;
     heartbeatAnswered_ = 0;
     awaitingHandshake_.insert(connection);
@@ -209,7 +213,9 @@ void HelperHost::stop(HelperConnection *connection) {
         handshaken_.remove(connection);
         awaitingHandshake_.remove(connection);
         if (current_ != connection) return;
+        current_ = nullptr;
         if (shuttingDown_) {
+            if (status_ != HelperHostStatus::Updated) setStatus(HelperHostStatus::Stopped, {});
             if (auto done = std::exchange(shutdownDone_, nullptr)) done();
             return;
         }
@@ -223,12 +229,13 @@ void HelperHost::shutdown(std::chrono::milliseconds grace, std::function<void()>
     clock_.cancel(heartbeatTimer_);
     heartbeatTimer_ = 0;
     HelperConnection *connection = current_;
-    if (!connection || stopped_.contains(connection)) {
+    if (!connection) {
         if (status_ != HelperHostStatus::Updated) setStatus(HelperHostStatus::Stopped, {});
         done();
         return;
     }
     shutdownDone_ = std::move(done);
+    if (stopped_.contains(connection)) return;
     write(connection, {{"type", "shutdown"}});
     // The helper's exit stops it at once; otherwise the grace period does.
     clock_.schedule(grace, [this, connection] { stop(connection); });

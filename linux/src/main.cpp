@@ -31,10 +31,9 @@ int main(int argc, char **argv) {
     auto instance = SingleInstance::tryAcquire(QStringLiteral("pro.vhco.SSMConnect"));
     if (!instance) return 0; // the running shell was asked to show its settings
 
-    const QString scope = ensureOwnScope();
     // The helper is installed beside the shell's private files, not on PATH.
     const QString helper = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../libexec/ssm-connect/SSMConnectHelper"));
-    SystemdHelperSpawner spawner(QDir::cleanPath(helper), scope, {});
+    SystemdHelperSpawner spawner(QDir::cleanPath(helper), {}, {});
     SystemClock clock;
     HelperHost host(spawner, QStringLiteral(SSM_CONNECT_BUILD), HelperHostLimits{}, clock);
 

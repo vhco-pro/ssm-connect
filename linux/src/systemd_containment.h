@@ -13,10 +13,9 @@ namespace ssmconnect {
 /// The systemd unit this process runs in, from its cgroup path.
 QString currentUnit();
 
-/// The shell's own systemd scope. KDE and GNOME start each application in a scope; a shell started
-/// outside one (from a service, a terminal multiplexer's service or a script) moves itself into a
-/// new transient `app-ssm-connect-<uuid>.scope`. Returns the scope's name, or an empty string when
-/// no systemd user instance is reachable.
+/// Moves the shell to its own transient `app-ssm-connect-<uuid>.scope` on its first call.
+/// An inherited login, desktop or terminal scope can outlive the shell. Returns an empty string
+/// if the user manager cannot assign the process to its own scope.
 QString ensureOwnScope();
 
 /// Starts each helper as the main process of its own transient systemd user service,
