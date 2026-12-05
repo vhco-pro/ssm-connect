@@ -115,11 +115,16 @@ package struct HelperServices {
         authorization = AuthorizationSession(platform: services.platform, profile: profile, provider: services.auth)
         let log = ConnectionLog()
         self.log = log
+        #if os(Windows)
+        let reconnectNotificationDelay: Duration? = .seconds(15)
+        #else
+        let reconnectNotificationDelay: Duration? = nil
+        #endif
         connection = ConnectionStateMachine(platform: services.platform, authProvider: authorization, ec2: services.ec2,
             ssm: services.ssm, tunnel: services.tunnel, secrets: services.secrets, dcv: services.dcv,
             readiness: services.readiness, tunnelListener: services.tunnelListener, instanceIds: services.instanceIds,
             clipboard: ClipboardManager(pasteboard: services.pasteboard), log: log, notifier: services.notifier,
-            profile: profile, settings: profiles.settings)
+            profile: profile, settings: profiles.settings, reconnectNotificationDelay: reconnectNotificationDelay)
         web = WebForwardsStateMachine(platform: services.platform, profile: profile, settings: profiles.settings, log: log,
             auth: authorization, ec2: services.ec2, ssm: services.ssm, instanceConnect: services.instanceConnect,
             keyGenerator: services.keyGenerator, tunnel: services.sshTunnel, writePAC: services.writePAC)

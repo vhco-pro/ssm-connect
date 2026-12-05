@@ -197,37 +197,31 @@ struct WindowsAdapterTests {
 
     // MARK: Browsers
 
-    @Test("Chrome and Zen are discovered with their versions and offered only at a pinned version")
+    @Test("Automatic and explicit Separate Browser still select Chrome after a Chrome update")
     func browsers() throws {
         let root = try Self.temporary()
         defer { try? FileManager.default.removeItem(at: root) }
         let programFiles = root.appendingPathComponent("PF", isDirectory: true)
         let chrome = programFiles.appendingPathComponent("Google/Chrome/Application", isDirectory: true)
-        try FileManager.default.createDirectory(at: chrome.appendingPathComponent("131.0.6778.86"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: chrome.appendingPathComponent("130.0.1.2"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: chrome.appendingPathComponent("158.0.8127.108"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: chrome.appendingPathComponent("158.0.8127.37"), withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: chrome.appendingPathComponent("chrome.exe").path, contents: Data())
-        FileManager.default.createFile(atPath: chrome.appendingPathComponent("131.0.6778.86/chrome.dll").path, contents: Data())
-        FileManager.default.createFile(atPath: chrome.appendingPathComponent("130.0.1.2/chrome.dll").path, contents: Data())
+        FileManager.default.createFile(atPath: chrome.appendingPathComponent("158.0.8127.108/chrome.dll").path, contents: Data())
+        FileManager.default.createFile(atPath: chrome.appendingPathComponent("158.0.8127.37/chrome.dll").path, contents: Data())
         let zen = programFiles.appendingPathComponent("Zen Browser", isDirectory: true)
         try FileManager.default.createDirectory(at: zen, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: zen.appendingPathComponent("zen.exe").path, contents: Data())
         try Data("[App]\r\nName=Zen\r\nVersion=1.23.1b\r\n".utf8).write(to: zen.appendingPathComponent("application.ini"))
-        let environment = ["ProgramFiles": programFiles.path]
-
-        let unpinned = WindowsBrowserDiscovery(environment: environment, pinned: [:])
-        #expect(Set(unpinned.installed().map { "\($0.choice.rawValue) \($0.version)" }) == ["chrome 131.0.6778.86", "zen 1.23.1b"])
-        #expect(unpinned.installedSupported().isEmpty && unpinned.supported(.zen, mode: .separate) == nil)
-        // Only what the Windows native acceptance run (T28) passed on.
-        #expect(WindowsBrowserDiscovery.pinnedVersions == [.chrome: ["158.0.8127.37"]])
-
-        let pinned = WindowsBrowserDiscovery(environment: environment, pinned: [.chrome: ["131.0.6778.86"], .zen: ["1.23.1b"]])
-        #expect(pinned.supported(.chrome, mode: .separate)?.version == "131.0.6778.86")
-        #expect(pinned.supported(.automatic, mode: .separate)?.choice == .chrome)
-        #expect(pinned.supported(.automatic, mode: .existing) == nil)
-        #expect(pinned.supported(.chrome, mode: .existing) == nil)
-        #expect(pinned.supported(.zen, mode: .existing)?.version == "1.23.1b")
-        let otherVersion = WindowsBrowserDiscovery(environment: environment, pinned: [.zen: ["1.24.0"]])
-        #expect(otherVersion.supported(.zen, mode: .separate) == nil)
+        let discovery = WindowsBrowserDiscovery(environment: ["ProgramFiles": programFiles.path])
+        #expect(Set(discovery.installed().map { "\($0.choice.rawValue) \($0.version)" }) == ["chrome 158.0.8127.108", "zen 1.23.1b"])
+        #expect(discovery.installedSupported().map(\.choice) == [.chrome])
+        #expect(discovery.supported(.chrome, mode: .separate)?.version == "158.0.8127.108")
+        #expect(discovery.supported(.automatic, mode: .separate)?.choice == .chrome)
+        #expect(discovery.supported(.automatic, mode: .existing) == nil)
+        #expect(discovery.supported(.chrome, mode: .existing) == nil)
+        #expect(discovery.supported(.zen, mode: .existing) == nil)
+        #expect(discovery.supported(.zen, mode: .separate) == nil)
+        #expect(WindowsBrowserDiscovery(environment: [:]).installedSupported().isEmpty)
     }
 }
 #endif

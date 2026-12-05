@@ -25,6 +25,8 @@ struct ConnectionStateMachineTests {
         notifier: Notifying = MockNotifier(),
         profile: ConnectionProfile = .example,
         settings: AppSettings = .default,
+        reconnectNotificationDelay: Duration? = nil,
+        reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { _ in },
         isExpired: @escaping @Sendable (Error) -> Bool = ConnectionStateMachine.defaultExpiredCredentialsCheck
     ) -> ConnectionStateMachine {
         ConnectionStateMachine(
@@ -44,7 +46,8 @@ struct ConnectionStateMachineTests {
             isExpiredCredentials: isExpired,
             maxReconnectAttempts: 3,
             reconnectBackoff: .zero,
-            reconnectSleep: { _ in }
+            reconnectNotificationDelay: reconnectNotificationDelay,
+            reconnectSleep: reconnectSleep
         )
     }
 
@@ -456,6 +459,56 @@ struct ConnectionStateMachineTests {
 
         #expect(provider.startCount == 2)
         #expect(machine.state == .connected)
+    }
+
+    @Test("A quick automatic reconnect stays quiet with delayed notifications")
+    func quickReconnectIsQuiet() async {
+        let first = MockTunnelHandle()
+        let provider = RecordingTunnelProvider(handles: [first, MockTunnelHandle()])
+        let notifier = MockNotifier()
+        let machine = makeMachine(ec2: runningEC2(), tunnel: provider, notifier: notifier,
+                                  reconnectNotificationDelay: .seconds(30))
+        machine.connect()
+        await machine.awaitInFlightTask()
+        first.simulateDrop(code: 1, stderr: "broken pipe")
+        await waitUntil { machine.log.entries.contains { $0.message == "Reconnected after 1 attempt(s)." } }
+        #expect(provider.startCount == 2)
+        #expect(machine.state == .connected)
+        #expect(notifier.events == [.connected])
+    }
+
+    @Test("An overdue reconnect warns, then reports recovery")
+    func overdueReconnectIsReported() async {
+        let first = MockTunnelHandle()
+        let provider = RecordingTunnelProvider(handles: [first, MockTunnelHandle()])
+        let notifier = MockNotifier()
+        let machine = makeMachine(ec2: runningEC2(), tunnel: provider, notifier: notifier,
+                                  reconnectNotificationDelay: .zero, reconnectSleep: { _ in
+            while !notifier.events.contains(.reconnecting) { try await Task.sleep(for: .milliseconds(5)) }
+        })
+        machine.connect()
+        await machine.awaitInFlightTask()
+        first.simulateDrop(code: 1, stderr: "broken pipe")
+        await waitUntil { notifier.events.count >= 3 }
+        #expect(notifier.events == [.connected, .reconnecting, .connected])
+        machine.disconnect()
+        await machine.awaitInFlightTask()
+    }
+
+    @Test("A desktop drop without auto-reconnect is reported immediately with delayed notifications")
+    func unrecoveredDropIsReported() async {
+        let first = MockTunnelHandle()
+        let provider = RecordingTunnelProvider(handles: [first])
+        let notifier = MockNotifier()
+        let settings = AppSettings(autoConnect: false, autoReconnect: false, clipboardAutoClearSeconds: 30)
+        let machine = makeMachine(ec2: runningEC2(), tunnel: provider, notifier: notifier, settings: settings,
+                                  reconnectNotificationDelay: .seconds(30))
+        machine.connect()
+        await machine.awaitInFlightTask()
+        first.simulateDrop(code: 1, stderr: "broken pipe")
+        await waitUntil { notifier.events.count >= 2 }
+        #expect(machine.state == .error)
+        #expect(notifier.events == [.connected, .reconnectFailed])
     }
 
     @Test("a tunnel drop with auto-reconnect disabled ends in error")

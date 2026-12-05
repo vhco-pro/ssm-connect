@@ -1,32 +1,42 @@
 import Foundation
 import SSMConnectDomain
 #if os(Windows)
+import SSMConnectWorkflow
 import WinSDK
-#elseif canImport(Glibc)
+#elseif os(Linux)
+import CLinuxXattrs
 import Glibc
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
-/// Saves an attached profile file on Windows and Linux as macOS does: a temporary file beside it
-/// takes the data and replaces the file in one step. Only that file changes. The folder the user
-/// keeps it in (Documents, a team share) keeps its own access rules, and the file keeps its own:
-/// its security on Windows, its mode on Linux. A new file gets the folder's inherited rules on
-/// Windows and mode 0600 on Linux, as on macOS. Profile files hold no credentials.
+/// Stages attached profiles with owner-only access. Replacing a file retains its access rules.
 package enum AttachedFileWriter {
     package enum Failure: Error { case write(Int32) }
+    private static let unsafeFile = PortableProfileError.invalid(
+        "The attached file must be a writable, regular file with no other links. Save a local copy to keep your changes.")
+    private static let unsafePermissions = PortableProfileError.invalid(
+        "SSM Connect could not preserve this attached file’s access permissions. Save a local copy to keep your changes.")
 
     package static func replace(_ data: Data, _ url: URL, _ replacing: Bool, _ beforeCommit: () throws -> Void) throws {
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".ssm-profile-" + UUID().uuidString)
         #if os(Windows)
-        guard FileManager.default.createFile(atPath: temporary.path, contents: data) else { throw Failure.write(0) }
+        let target = url.nativePath
+        let original = replacing ? try fileInformation(target) : nil
+        try WindowsPrivateFiles.write(data, to: temporary, createParent: false)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let target = url.withUnsafeFileSystemRepresentation { String(cString: $0!) }
-        let source = temporary.withUnsafeFileSystemRepresentation { String(cString: $0!) }
         try beforeCommit()
+        if let original {
+            let current = try fileInformation(target)
+            guard current.dwVolumeSerialNumber == original.dwVolumeSerialNumber,
+                  current.nFileIndexHigh == original.nFileIndexHigh, current.nFileIndexLow == original.nFileIndexLow else {
+                throw PortableProfileError.conflict
+            }
+        }
         let replaced = target.withCString(encodedAs: UTF16.self) { targetPath in
-            source.withCString(encodedAs: UTF16.self) { sourcePath in
+            temporary.nativePath.withCString(encodedAs: UTF16.self) { sourcePath in
                 replacing
-                    // ReplaceFileW keeps the replaced file's security descriptor and attributes.
-                    ? ReplaceFileW(targetPath, sourcePath, nil, DWORD(REPLACEFILE_IGNORE_MERGE_ERRORS), nil, nil)
+                    ? ReplaceFileW(targetPath, sourcePath, nil, 0, nil, nil)
                     : MoveFileExW(sourcePath, targetPath, DWORD(MOVEFILE_WRITE_THROUGH))
             }
         }
@@ -35,12 +45,21 @@ package enum AttachedFileWriter {
             if !replacing && (error == DWORD(ERROR_FILE_EXISTS) || error == DWORD(ERROR_ALREADY_EXISTS)) {
                 throw PortableProfileError.conflict
             }
+            if replacing && error == DWORD(ERROR_ACCESS_DENIED) { throw unsafePermissions }
             throw Failure.write(Int32(bitPattern: error))
         }
         #else
-        var current = stat()
-        let mode = lstat(url.path, &current) == 0 ? current.st_mode & 0o7777 : 0o600
-        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        let original = replacing ? open(url.path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1
+        if replacing && original < 0 { throw unsafeFile }
+        defer { if original >= 0 { close(original) } }
+        var metadata = stat()
+        if replacing {
+            guard fstat(original, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
+                  metadata.st_nlink == 1, metadata.st_mode & 0o200 != 0,
+                  metadata.st_mode & 0o7000 == 0 else { throw unsafeFile }
+            guard metadata.st_uid == geteuid() else { throw unsafePermissions }
+        }
+        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw Failure.write(errno) }
         defer {
             close(descriptor)
@@ -55,8 +74,35 @@ package enum AttachedFileWriter {
                 offset += count
             }
         }
-        guard fchmod(descriptor, mode) == 0, fsync(descriptor) == 0 else { throw Failure.write(errno) }
+        #if os(Linux)
+        // A parent directory may pass a named ACL down even when mode 0600 masks its grants.
+        guard fremovexattr(descriptor, accessACL) == 0 || errno == ENODATA || errno == ENOTSUP else {
+            throw unsafePermissions
+        }
+        #endif
         try beforeCommit()
+        if replacing {
+            var current = stat()
+            guard lstat(url.path, &current) == 0, current.st_ino == metadata.st_ino, current.st_dev == metadata.st_dev,
+                  current.st_nlink == 1, current.st_uid == metadata.st_uid, current.st_gid == metadata.st_gid,
+                  current.st_mode == metadata.st_mode else { throw PortableProfileError.conflict }
+            var staged = stat()
+            guard fstat(descriptor, &staged) == 0,
+                  staged.st_gid == metadata.st_gid || fchown(descriptor, metadata.st_uid, metadata.st_gid) == 0 else {
+                throw unsafePermissions
+            }
+            #if os(Linux)
+            let copiedACL = try copyAccessACL(from: original, to: descriptor)
+            #else
+            let copiedACL = false
+            #endif
+            // An extended ACL supplies the permission bits. chmod first would interpret the ACL's
+            // mask as the owning group's access for the staged file.
+            if !copiedACL, fchmod(descriptor, metadata.st_mode & 0o777) != 0 { throw unsafePermissions }
+        } else if fchmod(descriptor, 0o600) != 0 {
+            throw unsafePermissions
+        }
+        guard fsync(descriptor) == 0 else { throw Failure.write(errno) }
         if replacing {
             guard rename(temporary.path, url.path) == 0 else { throw Failure.write(errno) }
         } else if link(temporary.path, url.path) != 0 {
@@ -65,4 +111,35 @@ package enum AttachedFileWriter {
         }
         #endif
     }
+
+    #if os(Windows)
+    private static func fileInformation(_ path: String) throws -> BY_HANDLE_FILE_INFORMATION {
+        let handle = path.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, DWORD(FILE_READ_ATTRIBUTES | FILE_WRITE_DATA), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                        nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { throw unsafeFile }
+        defer { CloseHandle(handle) }
+        var information = BY_HANDLE_FILE_INFORMATION()
+        let forbidden = DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)
+        guard GetFileInformationByHandle(handle, &information), information.nNumberOfLinks == 1,
+              information.dwFileAttributes & forbidden == 0 else { throw unsafeFile }
+        return information
+    }
+    #elseif os(Linux)
+    private static let accessACL = "system.posix_acl_access"
+
+    private static func copyAccessACL(from source: Int32, to target: Int32) throws -> Bool {
+        let size = fgetxattr(source, accessACL, nil, 0)
+        if size < 0, errno == ENODATA || errno == ENOTSUP { return false }
+        guard size > 0 else { throw unsafePermissions }
+        var acl = Data(count: size)
+        let count = acl.withUnsafeMutableBytes { fgetxattr(source, accessACL, $0.baseAddress, $0.count) }
+        guard count == size,
+              acl.withUnsafeBytes({ fsetxattr(target, accessACL, $0.baseAddress, $0.count, 0) }) == 0 else {
+            throw unsafePermissions
+        }
+        return true
+    }
+    #endif
 }

@@ -10,22 +10,13 @@ package struct WindowsBrowser: Equatable, Sendable {
     package let version: String
 }
 
-/// Chrome and Zen discovery on Windows. Each product and mode is supported only at
-/// the exact version its native Windows tests passed on (`pinnedVersions`); any other version,
-/// and any other product, is unavailable. Chrome supports Separate Browser; Zen supports both
-/// Separate Browser and Use My Browser.
+/// Chrome and Zen discovery on Windows. Managed browsing supports installed Chrome in Separate
+/// Browser mode, including Chrome after an automatic update.
 package struct WindowsBrowserDiscovery: Sendable {
-    /// Versions recorded by the Windows native acceptance run (T28): a browser is offered for
-    /// managed browsing only at a version that passed there.
-    package static let pinnedVersions: [ManagedBrowserChoice: Set<String>] = [.chrome: ["158.0.8127.37"]]
-
     package var environment: [String: String]
-    package var pinned: [ManagedBrowserChoice: Set<String>]
 
-    package init(environment: [String: String] = ProcessInfo.processInfo.environment,
-                 pinned: [ManagedBrowserChoice: Set<String>] = WindowsBrowserDiscovery.pinnedVersions) {
+    package init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.environment = environment
-        self.pinned = pinned
     }
 
     private func roots(_ variables: String...) -> [URL] {
@@ -52,16 +43,13 @@ package struct WindowsBrowserDiscovery: Sendable {
         return found
     }
 
-    /// Installed browsers at a pinned version.
     package func installedSupported() -> [WindowsBrowser] {
-        installed().filter { pinned[$0.choice]?.contains($0.version) == true }
+        installed().filter { $0.choice == .chrome }
     }
 
-    /// The installed, pinned browser for a profile's choice and mode, or nil when unavailable.
     package func supported(_ choice: ManagedBrowserChoice, mode: BrowserMode) -> WindowsBrowser? {
-        let selected = choice == .automatic ? .chrome : choice
-        guard selected == .zen || (selected == .chrome && mode == .separate) else { return nil }
-        return installedSupported().first { $0.choice == selected }
+        guard mode == .separate, choice == .automatic || choice == .chrome else { return nil }
+        return installedSupported().first
     }
 
     /// Chrome keeps each version in a folder named after it beside chrome.exe; the highest one

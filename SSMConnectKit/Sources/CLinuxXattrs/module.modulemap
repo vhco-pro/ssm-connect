@@ -1,0 +1,4 @@
+module CLinuxXattrs [system] {
+    header "shim.h"
+    export *
+}

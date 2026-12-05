@@ -84,6 +84,7 @@ extension ConnectionStateMachine {
         isExpiredCredentials: @escaping @Sendable (Error) -> Bool = ConnectionStateMachine.defaultExpiredCredentialsCheck,
         maxReconnectAttempts: Int = 3,
         reconnectBackoff: Duration = .seconds(5),
+        reconnectNotificationDelay: Duration? = nil,
         reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.init(platform: WorkflowPlatform.macOS.with(isExpiredCredentials: isExpiredCredentials),
@@ -91,7 +92,8 @@ extension ConnectionStateMachine {
                   readiness: readiness, tunnelListener: tunnelListener, instanceIds: instanceIds,
                   clipboard: clipboard, log: log ?? .unified(), notifier: notifier, profile: profile,
                   settings: settings, timeouts: timeouts, maxReconnectAttempts: maxReconnectAttempts,
-                  reconnectBackoff: reconnectBackoff, reconnectSleep: reconnectSleep)
+                  reconnectBackoff: reconnectBackoff, reconnectNotificationDelay: reconnectNotificationDelay,
+                  reconnectSleep: reconnectSleep)
     }
 
     /// Default check for expired or unauthorized SSO credentials across the AWS services: the

@@ -61,8 +61,8 @@ and its start: an action, including a new editor channel from an open VS Code
 window, whose files were replaced or removed is refused with a request to
 restart or quit. A failed Linux install is repaired by
 installing again. macOS keeps support for installed Chrome and Zen versions.
-Windows and Linux support Chrome's Separate Browser mode at the versions tested
-on those platforms. Both defer Zen, Apply Browser Setup and Restore Browser
+Windows supports installed Chrome in Separate Browser mode, including after an automatic update.
+Linux supports the Chrome version tested on that platform. Both defer Zen, Apply Browser Setup and Restore Browser
 Settings to [#38](https://github.com/vhco-pro/ssm-connect/issues/38).
 The DCV desktop becomes optional: the editor,
 web forwards and tunnels are the primary paths and work against targets with no
@@ -614,19 +614,23 @@ and explicitly confirmed workstation replacement.
 macOS keeps the browser support on the current default branch. The macOS
 `BrowserDescriptor.supports` check allows Chrome in Separate Browser mode and
 Zen in Separate Browser and Use My Browser modes across installed versions.
-Windows and Linux support Chrome in Separate Browser mode at the versions
-pinned by their native tests. Both defer Zen, Apply Browser Setup and Restore
+Windows supports installed Chrome in Separate Browser mode. Linux supports Chrome in Separate
+Browser mode at the version pinned by its native tests. Both defer Zen, Apply Browser Setup and Restore
 Browser Settings to [#38](https://github.com/vhco-pro/ssm-connect/issues/38),
 as the owner decided on 2026-11-23. Until then, those actions are refused naming
 the browser capability. AC-25 also applies when the required browser is absent,
-its selected mode is unsupported or its version falls outside a Windows or
-Linux pin.
+its selected mode is unsupported or the Linux Chrome version falls outside its pin.
 
 The DCV desktop is optional. The editor, web forwards and tunnel-only
 connections are the primary capabilities, and they work fully against targets
 with no DCV server or desktop environment and on clients without DCV Viewer.
 Desktop, web and editor actions remain independent. Headless paths must not
 fetch a DCV password, provision a desktop or launch Viewer.
+
+On Windows, automatic desktop reconnect starts on its existing retry schedule. A desktop tunnel
+that recovers within 15 seconds sends no disconnect or recovery notification. A reconnect still
+running at 15 seconds sends a warning. A tunnel that stays down after retries stop sends an
+alert even when the last retry finishes before that window. This concerns the DCV desktop tunnel.
 
 Before any AWS call, process launch or configuration write, the core checks the
 capabilities the requested action cannot work without: the Session Manager
@@ -652,6 +656,10 @@ literally to Windows. Windows and Linux helpers serialize settings writes with
 an owner-only lock and check the on-disk revision under that lock. A helper
 whose settings are stale refuses the save and asks the user to restart before
 retrying.
+Attached-file saves stage the content with owner-only access and preserve the original file's
+access permissions on replacement. On Windows they require ACL preservation. On Linux they
+remove any inherited access ACL from the staging file and apply the original ACL when publishing.
+Refuse read-only files, multiply-linked files, symbolic links and Windows reparse points.
 
 Authorization state and renewal decisions belong to the shared core.
 Platform/UI adapters may open an approved sign-in URL and report interaction,
@@ -1113,9 +1121,9 @@ core, or change macOS signing claims through this refactor.
 | AC-11 | Boundary checks and common-core tests on each OS, plus a native UI command/event drive-through proving the macOS app (in-process) and the Windows and Linux shells (through the helper) invoke the same Swift implementation. Inspect the built dependency graph for duplicate production workflows. |
 | AC-12 | On each supported native DCV target, connect in multi-user mode, exercise readiness failure/retry and agent rejection, and verify authenticated Viewer access plus cleanup. Rejection must not fall back to a shared identity. Single-user mode, which fetches the DCV password through GetSecretValue, rests on `ConnectionStateMachineTests` and the recorded fixtures, as no single-user workstation resolves for a native run (owner decision, 2026-11-23). |
 | AC-13 | On each platform, run headless, web-only and editor-only flows against a target with no DCV server or desktop environment, from a client with DCV Viewer not installed; assert zero password/provision/Viewer operations and verify an owned working transport. Repeat with concurrent capabilities. |
-| AC-14 | Run current profile/codec/store tests with `swift test --package-path SSMConnectKit`; cross-import v1/v2 fixtures, change attached files externally, race Save, and verify identity, unknown fields, consent and original bytes on conflict. Repeat native file-permission/rename cases. With two helpers sharing a settings file, check that a settings save from the stale helper fails and preserves the profile saved by the other helper. |
+| AC-14 | Run current profile/codec/store tests with `swift test --package-path SSMConnectKit`; cross-import v1/v2 fixtures, change attached files externally, race Save, and verify identity, unknown fields, consent and original bytes on conflict. Check that a restricted Windows file and a Linux file with an ACL keep their permissions after a save, and that the staging files exclude other users. Verify refusal and original bytes for read-only files and links. With two helpers sharing a settings file, check that a settings save from the stale helper fails and preserves the profile saved by the other helper. |
 | AC-15 | Controlled clock/expiry tests and native expiry/revocation scenarios: silent renewal, rejected refresh, one explicit login, pending-action resume, profile change, Stop and cancellation. Healthy established transports retain their target/auth context. |
-| AC-16 | On macOS, run consent/setup/restore, policy and ownership refusal, and transport-loss scenarios with installed Chrome in Separate Browser mode and Zen in both modes. Report the versions used. Test that newer descriptor versions keep the same mode support. On Windows and Linux, run the same applicable scenarios with the pinned Chrome version in Separate Browser mode. Confirm that Zen actions name the unavailable browser capability (#38). Selected private suffixes must fail closed while unrelated public browsing remains unchanged. |
+| AC-16 | On macOS, run consent/setup/restore, policy and ownership refusal, and transport-loss scenarios with installed Chrome in Separate Browser mode and Zen in both modes. Report the versions used. Test that newer descriptor versions keep the same mode support. On Windows, run the applicable scenarios with installed Chrome in Separate Browser mode and check discovery after an automatic update. On Linux, run the applicable scenarios with the pinned Chrome version in Separate Browser mode. Confirm that Zen actions name the unavailable browser capability (#38). Selected private suffixes must fail closed while unrelated public browsing remains unchanged. |
 | AC-17 | Native Remote-SSH scenarios cover concurrent windows, expired authorization/lease recovery, dirty buffers, app interruption and confirmed replacement. On Windows and Linux, start with VS Code closed, open a workspace through SSM Connect so it launches VS Code, create unsaved content, then kill the helper: VS Code keeps running with the unsaved content, its channels end, and editor recovery reconnects them through the replacement helper. Verify VS Code is outside the helper's job object or systemd unit. Reopen the original workspace authority and verify remote commands/editing without bypassing host-key checks. |
 | AC-18 | On macOS, Disconnect leaves no plugin process or listening desktop port, and a normal Quit with the desktop, web forwards and the editor active leaves no plugin, ssh or SSM Connect editor proxy process and no listening tunnel port. macOS logout quits through the same `AppQuitHandler` shutdown, and macOS cancellation, sleep and that shutdown rest on tests added first failing (T81), built with a recording `WorkflowPlatform` rather than `WorkflowPlatform.macOS`: a private quit handler's shutdown with a connected desktop and active web forwards ends the plugin's and the ssh's processes; a profile change during a connect, the only way macOS cancels a desktop connect, ends the tunnel the connect started; Turn Off Web Forwards while they start ends the ssh; and a wake with a dead tunnel ends the original tunnel before the replacement starts, in the shared core and in the helper. The editor's controls rest on existing tests: Stop Remote Access on `EditorLeaseContinuationTests` ("LEASE-05: Stop, quit, profile/target/user change or revocation races renewal", whose stop case removes the lease file), Restore Editor Setup on `stopAll`, the path quit takes, which LEASE-05's quit case covers, plus `EditorWorkspaceRecoveryTests` ("UPGRADE-05: Restore Editor Setup clears every remembered resume intent"), and Cancel Recovery and Cancel Replacement Recovery on `EditorWorkspaceRecoveryTests` ("REBUILD-09 and UPGRADE-05: Cancel and Stop cannot recreate access during a readiness wait"); Cancel Forwarding Recovery takes the same `stop()` as Turn Off Web Forwards. On Windows and Linux, kill only the owned test client/process by PID during an active transport, start no replacement client, and check that every owned descendant (helper, plugin, SSH) ends while unrelated processes, and VS Code, DCV Viewer and browser windows SSM Connect launched, keep running. On Linux, also suspend the helper with SIGSTOP before killing the shell and verify that systemd ends the helper's unit and all its processes within 10 seconds; repeat disconnect/cancel, restart, sleep and logoff scenarios from a separate native test controller. On Windows and Linux, helper tests send `systemWake` with a connected desktop whose tunnel no longer answers (it reconnects) and with a healthy one (left alone), and shell tests raise a resume event (the WPF shell's PowerModeChanged with Resume, a fake logind's PrepareForSleep(false) for the Qt shell) and assert one `systemWake` command, each seen failing first. Helper tests with fake services also cover web forwards and the editor after a sleep: a web forwards SSH process that exits reconnects with a fresh key when Reconnect automatically is on and stops with an error when it is off, and a recovery request for an editor lease that expired starts editor recovery and ends with the editor active again. Natively, ubuntu-sandbox suspends with an RTC wake alarm with the desktop, web forwards and the editor connected; w11-sandbox's firmware offers no sleep state, so Windows sleep rests on these tests (owner decision, 2026-11-23). |
 | AC-19 | Seed synthetic secrets, then inspect profiles, state/events, logs and temporary artifacts. Pass a synthetic StartSession token through desktop, tunnel-only and SSH launches. Check that the plugin receives the response in its environment and that child-process arguments omit the token. Exercise cross-user access, file substitution and stale owner and generation checks using native OS permissions. Report unexecuted native cases separately. |

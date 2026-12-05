@@ -229,8 +229,8 @@ logins in place without reading or importing them. **Restore Browser Settings** 
 owned proxy values and refuses later user/extension/policy changes; close Zen first.
 
 On macOS, managed browser routing supports Chrome in Separate Browser mode and Zen in both modes
-across installed versions. On Windows and Linux, managed browser routing supports Chrome in
-Separate Browser mode.
+across installed versions. Windows supports installed Chrome in Separate Browser mode,
+including after automatic updates. Linux supports its tested Chrome version in Separate Browser mode.
 
 **Advanced > Copy PAC URL / Reveal PAC File** remains available for manual browser setup.
 Only configured suffixes use SOCKS with workstation-side DNS; public sites stay direct. Retained

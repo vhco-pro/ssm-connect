@@ -60,6 +60,7 @@ public final class ConnectionStateMachine {
     private let platform: WorkflowPlatform
     private let maxReconnectAttempts: Int
     private let reconnectBackoff: Duration
+    private let reconnectNotificationDelay: Duration?
     /// Sleep used for the auto-reconnect backoff (injectable so tests don't wait). Stage timeouts
     /// use the real clock with their long real budgets, so they never fire under fast mocks.
     private let reconnectSleep: @Sendable (Duration) async throws -> Void
@@ -105,6 +106,7 @@ public final class ConnectionStateMachine {
         timeouts: ConnectionTimeouts = .default,
         maxReconnectAttempts: Int = 3,
         reconnectBackoff: Duration = .seconds(5),
+        reconnectNotificationDelay: Duration? = nil,
         reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         quit: AppQuitHandler = .shared
     ) {
@@ -126,6 +128,7 @@ public final class ConnectionStateMachine {
         self.timeouts = timeouts
         self.maxReconnectAttempts = maxReconnectAttempts
         self.reconnectBackoff = reconnectBackoff
+        self.reconnectNotificationDelay = reconnectNotificationDelay
         self.reconnectSleep = reconnectSleep
         clipboard.setAutoClear(seconds: settings.clipboardAutoClearSeconds)
         // Kill the plugin child on app quit so it isn't orphaned holding the local port (F-13).
@@ -633,6 +636,7 @@ public final class ConnectionStateMachine {
             } else {
                 errorMessage = "The SSM tunnel dropped (exit code \(code))."
                 state = .error
+                if reconnectNotificationDelay != nil { await notifier.post(.reconnectFailed) }
             }
         }
     }
@@ -640,17 +644,36 @@ public final class ConnectionStateMachine {
     private func attemptAutoReconnect(detail: String) async {
         guard let instanceId else { state = .error; return }
         log.log(.tunnel, "Tunnel dropped (\(detail)); reconnecting…")
-        await notifier.post(.reconnecting)
+        let warning = reconnectNotificationDelay.map { delay in
+            Task { [notifier] in
+                do { try await Task.sleep(for: delay) }
+                catch { return false }
+                guard !Task.isCancelled else { return false }
+                await notifier.post(.reconnecting)
+                return true
+            }
+        }
+        await withTaskCancellationHandler {
+            defer { warning?.cancel() }
+            if warning == nil { await notifier.post(.reconnecting) }
+            await restoreTunnel(instanceId: instanceId, detail: detail, warning: warning)
+        } onCancel: {
+            warning?.cancel()
+        }
+    }
+
+    private func restoreTunnel(instanceId: String, detail: String, warning: Task<Bool, Never>?) async {
         for attempt in 1...maxReconnectAttempts {
             do {
                 try await reconnectSleep(reconnectBackoff)
                 state = .tunneling
                 let handle = try await establishTunnel(instanceId: instanceId)
+                warning?.cancel()
                 state = .connected
                 connectedAt = Date()
                 startTunnelMonitor(handle: handle)
                 log.log(.tunnel, "Reconnected after \(attempt) attempt(s).")
-                await notifier.post(.connected)
+                if await warning?.value ?? true { await notifier.post(.connected) }
                 return
             } catch is CancellationError {
                 return
@@ -659,6 +682,7 @@ public final class ConnectionStateMachine {
                     await teardownTunnel() // don't leave a half-open plugin process behind (F-13)
                     errorMessage = "Auto-reconnect failed after \(maxReconnectAttempts) attempts (\(detail)): \(describe(error))"
                     state = .error
+                    if warning != nil { await notifier.post(.reconnectFailed) }
                 }
             }
         }

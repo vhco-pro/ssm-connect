@@ -36,10 +36,15 @@ var helperCoreDependencies: [Target.Dependency] = [
     .product(name: "SSMConnectAWSClient", package: "AWSClient"),
     .product(name: "Crypto", package: "swift-crypto"),
 ]
+var helperTestDependencies: [Target.Dependency] = [
+    "SSMConnectHelperProtocol", "SSMConnectHelperCore", "SSMConnectHelper", "SSMConnectDomain", "SSMConnectWorkflow",
+]
 #if os(Windows)
 helperCoreDependencies.append("SSMConnectWindows")
 #elseif os(Linux)
 helperCoreDependencies.append("SSMConnectLinux")
+helperCoreDependencies.append("CLinuxXattrs")
+helperTestDependencies.append("CLinuxXattrs")
 #endif
 
 var targets: [Target] = [
@@ -84,8 +89,7 @@ var targets: [Target] = [
     // The helper protocol and executable, with fake ports; runs on macOS, Linux and Windows.
     .testTarget(
         name: "SSMConnectHelperTests",
-        dependencies: ["SSMConnectHelperProtocol", "SSMConnectHelperCore", "SSMConnectHelper",
-                       "SSMConnectDomain", "SSMConnectWorkflow"]
+        dependencies: helperTestDependencies
     ),
 ]
 
@@ -100,6 +104,7 @@ targets += [
 
 #if os(Linux)
 targets += [
+    .systemLibrary(name: "CLinuxXattrs"),
     // The core-side Linux adapters: XDG paths, the key-value store, tool discovery and browser
     // discovery. User-only files live in SSMConnectWorkflow beside the Windows writer.
     .target(name: "SSMConnectLinux", dependencies: ["SSMConnectDomain", "SSMConnectWorkflow"]),
