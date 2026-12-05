@@ -23,7 +23,8 @@ struct LinuxAdapterTests {
 
     static func executable(_ url: URL, _ script: String = "#!/bin/sh\nexit 0\n") throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(script.utf8).write(to: url)
+        // Other tests spawn processes in parallel. Do not let them inherit a writable script FD.
+        try BrowserPrivateFiles.write(Data(script.utf8), to: url, createParent: false)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
     }
 
@@ -216,8 +217,7 @@ struct LinuxAdapterTests {
         Thread.sleep(forTimeInterval: 0.5)
 
         let chrome = root.appendingPathComponent("chrome")
-        try Data("#!/bin/sh\necho 'Google Chrome 158.0.8127.36 '\n".utf8).write(to: chrome)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: chrome.path)
+        try Self.executable(chrome, "#!/bin/sh\necho 'Google Chrome 158.0.8127.36 '\n")
         let answered = DispatchSemaphore(value: 0)
         let version = Locked<String?>(nil)
         Thread.detachNewThread {
