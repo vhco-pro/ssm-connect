@@ -17,7 +17,7 @@ var products: [Product] = [
 ]
 
 var dependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/jpsim/Yams.git", exact: "6.2.2"),
+    .package(url: "https://github.com/jpsim/Yams.git", exact: "6.3.0"),
     // SSM Connect's own portable AWS client (cross-platform-client spec, AWS client).
     .package(path: "AWSClient"),
     // SHA-1 for the AWS CLI's SSO cache file names on every platform; the AWS client pins the same.
