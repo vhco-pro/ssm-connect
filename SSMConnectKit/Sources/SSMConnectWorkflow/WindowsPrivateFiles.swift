@@ -53,6 +53,17 @@ package enum WindowsPrivateFiles {
         !isReparsePoint(url.nativePath) && WindowsSecurity.isOwnerOnly(url.nativePath)
     }
 
+    package static func isOwnedByCurrentUser(_ handle: HANDLE) -> Bool {
+        guard var user = try? WindowsSecurity.currentUserSID() else { return false }
+        var owner: PSID?, descriptor: PSECURITY_DESCRIPTOR?
+        let status = GetSecurityInfo(handle, SE_FILE_OBJECT, SECURITY_INFORMATION(OWNER_SECURITY_INFORMATION),
+                                     &owner, nil, nil, nil, &descriptor)
+        guard status == ERROR_SUCCESS else { return false }
+        defer { LocalFree(descriptor) }
+        guard let owner else { return false }
+        return user.withUnsafeMutableBytes { EqualSid(owner, $0.baseAddress!) }
+    }
+
     /// Runs `body` holding an unshared handle on an owner-only lock file, created if missing.
     package static func withExclusiveLock(_ url: URL, _ body: () throws -> Void) throws {
         try WindowsSecurity.withOwnerOnlyDescriptor(container: false) { attributes in

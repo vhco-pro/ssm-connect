@@ -1,6 +1,6 @@
 ---
 status: complete
-status_description: "Complete 2026-11-25: one shared Swift core behind the macOS app and the Windows and Linux shells, released through vhco-pro/version-workflow v0.1.3 with the bundled GitVersion configuration. AC-31 met; AC-11 to AC-30 carry owner-accepted residuals on #40."
+status_description: "The 2026-11-25 completion record covers the original branch. The owner accepted the reconciliation on 2026-12-05. The Windows preview includes browser, reconnect notification and attached-file fixes. Native follow-up is tracked in #40."
 issue: null
 goal: "Use SSM Connect on macOS, Windows and Linux through one shared Swift implementation of its connection behavior, retaining native interfaces and current macOS functionality."
 branch: feat/shared-swift-core
@@ -62,8 +62,8 @@ window, whose files were replaced or removed is refused with a request to
 restart or quit. A failed Linux install is repaired by
 installing again. macOS keeps support for installed Chrome and Zen versions.
 Windows supports installed Chrome in Separate Browser mode, including after an automatic update.
-Linux supports the Chrome version tested on that platform. Both defer Zen, Apply Browser Setup and Restore Browser
-Settings to [#38](https://github.com/vhco-pro/ssm-connect/issues/38).
+Linux supports the Chrome version tested on that platform. Both defer Zen, Apply Browser Setup and
+Restore Browser Settings to [#38](https://github.com/vhco-pro/ssm-connect/issues/38).
 The DCV desktop becomes optional: the editor,
 web forwards and tunnels are the primary paths and work against targets with no
 desktop and on clients without Viewer. The first release targets macOS
@@ -615,8 +615,8 @@ macOS keeps the browser support on the current default branch. The macOS
 `BrowserDescriptor.supports` check allows Chrome in Separate Browser mode and
 Zen in Separate Browser and Use My Browser modes across installed versions.
 Windows supports installed Chrome in Separate Browser mode. Linux supports Chrome in Separate
-Browser mode at the version pinned by its native tests. Both defer Zen, Apply Browser Setup and Restore
-Browser Settings to [#38](https://github.com/vhco-pro/ssm-connect/issues/38),
+Browser mode at the version pinned by its native tests. Both defer Zen, Apply Browser Setup and
+Restore Browser Settings to [#38](https://github.com/vhco-pro/ssm-connect/issues/38),
 as the owner decided on 2026-11-23. Until then, those actions are refused naming
 the browser capability. AC-25 also applies when the required browser is absent,
 its selected mode is unsupported or the Linux Chrome version falls outside its pin.
@@ -657,9 +657,10 @@ an owner-only lock and check the on-disk revision under that lock. A helper
 whose settings are stale refuses the save and asks the user to restart before
 retrying.
 Attached-file saves stage the content with owner-only access and preserve the original file's
-access permissions on replacement. On Windows they require ACL preservation. On Linux they
-remove any inherited access ACL from the staging file and apply the original ACL when publishing.
-Refuse read-only files, multiply-linked files, symbolic links and Windows reparse points.
+access permissions on replacement. Windows requires ACL preservation and retains the original
+under a backup name if replacement and rollback both fail. Linux removes inherited access ACLs
+from the staging file and applies the original ACL when publishing. Refuse read-only files,
+files owned by another user, multiply-linked files, symbolic links and Windows reparse points.
 
 Authorization state and renewal decisions belong to the shared core.
 Platform/UI adapters may open an approved sign-in URL and report interaction,

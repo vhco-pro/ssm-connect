@@ -32,20 +32,17 @@ package enum AttachedFileWriter {
                   current.nFileIndexHigh == original.nFileIndexHigh, current.nFileIndexLow == original.nFileIndexLow else {
                 throw PortableProfileError.conflict
             }
+            try replaceWindowsFile(at: url, with: temporary)
+            return
         }
         let replaced = target.withCString(encodedAs: UTF16.self) { targetPath in
             temporary.nativePath.withCString(encodedAs: UTF16.self) { sourcePath in
-                replacing
-                    ? ReplaceFileW(targetPath, sourcePath, nil, 0, nil, nil)
-                    : MoveFileExW(sourcePath, targetPath, DWORD(MOVEFILE_WRITE_THROUGH))
+                MoveFileExW(sourcePath, targetPath, DWORD(MOVEFILE_WRITE_THROUGH))
             }
         }
         guard replaced else {
             let error = GetLastError()
-            if !replacing && (error == DWORD(ERROR_FILE_EXISTS) || error == DWORD(ERROR_ALREADY_EXISTS)) {
-                throw PortableProfileError.conflict
-            }
-            if replacing && error == DWORD(ERROR_ACCESS_DENIED) { throw unsafePermissions }
+            if error == DWORD(ERROR_FILE_EXISTS) || error == DWORD(ERROR_ALREADY_EXISTS) { throw PortableProfileError.conflict }
             throw Failure.write(Int32(bitPattern: error))
         }
         #else
@@ -113,9 +110,40 @@ package enum AttachedFileWriter {
     }
 
     #if os(Windows)
+    private static func replaceWindowsFile(at url: URL, with staged: URL) throws {
+        let backup = staged.appendingPathExtension("original")
+        let replaced = url.nativePath.withCString(encodedAs: UTF16.self) { target in
+            staged.nativePath.withCString(encodedAs: UTF16.self) { source in
+                backup.nativePath.withCString(encodedAs: UTF16.self) { original in
+                    ReplaceFileW(target, source, original, 0, nil, nil)
+                }
+            }
+        }
+        if replaced {
+            try? FileManager.default.removeItem(at: backup)
+            return
+        }
+        let error = GetLastError()
+        if error == DWORD(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
+            // Windows has moved the original to the backup name. Restore it only if the
+            // destination is still free, so a concurrent writer keeps their file.
+            let restored = backup.nativePath.withCString(encodedAs: UTF16.self) { original in
+                url.nativePath.withCString(encodedAs: UTF16.self) { target in
+                    MoveFileExW(original, target, DWORD(MOVEFILE_WRITE_THROUGH))
+                }
+            }
+            guard restored else {
+                throw PortableProfileError.invalid("The original profile is beside the attached file as \(backup.lastPathComponent).")
+            }
+        }
+        if error == DWORD(ERROR_ACCESS_DENIED) { throw unsafePermissions }
+        throw Failure.write(Int32(bitPattern: error))
+    }
+
     private static func fileInformation(_ path: String) throws -> BY_HANDLE_FILE_INFORMATION {
         let handle = path.withCString(encodedAs: UTF16.self) {
-            CreateFileW($0, DWORD(FILE_READ_ATTRIBUTES | FILE_WRITE_DATA), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+            CreateFileW($0, DWORD(FILE_READ_ATTRIBUTES) | DWORD(FILE_WRITE_DATA) | DWORD(READ_CONTROL),
+                        DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
                         nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_OPEN_REPARSE_POINT), nil)
         }
         guard let handle, handle != INVALID_HANDLE_VALUE else { throw unsafeFile }
@@ -124,6 +152,7 @@ package enum AttachedFileWriter {
         let forbidden = DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)
         guard GetFileInformationByHandle(handle, &information), information.nNumberOfLinks == 1,
               information.dwFileAttributes & forbidden == 0 else { throw unsafeFile }
+        guard WindowsPrivateFiles.isOwnedByCurrentUser(handle) else { throw unsafePermissions }
         return information
     }
     #elseif os(Linux)

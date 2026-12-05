@@ -150,6 +150,20 @@ struct AttachedFileWriterTests {
     }
 
     #if !os(Windows)
+    @Test("Saving through a symbolic link leaves the link and its target untouched")
+    func symbolicLinkIsRefused() throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("workstation.json")
+        let linked = folder.appendingPathComponent("linked.json")
+        let original = Data("existing".utf8)
+        try original.write(to: file)
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: file)
+        #expect(throws: PortableProfileError.self) { try AttachedFileWriter.replace(Data("replacement".utf8), linked, true) {} }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: linked.path) == file.path)
+        #expect(try Data(contentsOf: file) == original)
+    }
+
     @Test("Saving keeps the file's own mode")
     func modeKept() throws {
         let folder = try Self.folder()
