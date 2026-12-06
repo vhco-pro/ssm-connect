@@ -18,22 +18,25 @@ public final class AuthorizationSession: AuthProviding {
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
     private let leadTime: TimeInterval
+    private let automaticallyOpensSignIn: Bool
     private var credentials: AWSCredentials?
     private var request: Task<Void, Never>?
     private var renewal: Task<Void, Never>?
     private var generation = 0
-    private var waiters: [UUID: CheckedContinuation<AWSCredentials, Error>] = [:]
+    private var attemptedInteractiveRecovery = false
+    private var waiters: [UUID: (continuation: CheckedContinuation<AWSCredentials, Error>, canOpenSignIn: Bool)] = [:]
 
     package init(platform: WorkflowPlatform, profile: ConnectionProfile, provider: AuthProviding,
          now: @escaping @Sendable () -> Date = { Date() },
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-         leadTime: TimeInterval = 300) {
+         leadTime: TimeInterval = 300, automaticallyOpensSignIn: Bool = false) {
         self.profile = profile
         self.provider = provider
         self.platform = platform
         self.now = now
         self.sleep = sleep
         self.leadTime = leadTime
+        self.automaticallyOpensSignIn = automaticallyOpensSignIn
         AppQuitHandler.shared.register { [weak self] in self?.cancel() }
     }
 
@@ -60,6 +63,7 @@ public final class AuthorizationSession: AuthProviding {
         credentials = nil
         credentialsExpiry = nil
         metadata = nil
+        attemptedInteractiveRecovery = false
         status = .idle
     }
 
@@ -87,8 +91,7 @@ public final class AuthorizationSession: AuthProviding {
     package func authenticate(profile: ConnectionProfile) async throws -> AWSCredentials {
         try checkProfile(profile)
         if let credentials, credentials.expiration > now(), status == .ready { return credentials }
-        if request == nil, status != .signInRequired { startRequest(interactive: false) }
-        return try await waitForCredentials()
+        return try await authorizeAction()
     }
 
     package func refreshIfNeeded(profile: ConnectionProfile) async throws -> AWSCredentials {
@@ -130,8 +133,7 @@ public final class AuthorizationSession: AuthProviding {
     package func recover(profile: ConnectionProfile) async throws -> AWSCredentials {
         try checkProfile(profile)
         credentials = nil
-        if request == nil, status != .signInRequired { startRequest(interactive: false) }
-        return try await waitForCredentials()
+        return try await authorizeAction()
     }
 
     package func checkFreshness() {
@@ -142,11 +144,16 @@ public final class AuthorizationSession: AuthProviding {
             status = .signInRequired
             renewal?.cancel()
             renewal = nil
+            if automaticallyOpensSignIn, !attemptedInteractiveRecovery, credentials != nil {
+                let untilExpiry = metadata.accessTokenExpiry.timeIntervalSince(date)
+                if untilExpiry > 0 { scheduleRenewal(after: untilExpiry) }
+                else { openSignInIfNeeded() }
+            }
             return
         }
         let deadlines = [credentialsExpiry, metadata?.accessTokenExpiry].compactMap { $0 }
         guard deadlines.contains(where: { $0.timeIntervalSince(date) <= leadTime }) else { return }
-        startRequest(interactive: false)
+        startRequest(interactive: false, backgroundRenewal: true)
     }
 
     package func withCredentials<T>(profile: ConnectionProfile,
@@ -173,18 +180,32 @@ public final class AuthorizationSession: AuthProviding {
         guard profile == self.profile else { throw CancellationError() }
     }
 
-    private func waitForCredentials() async throws -> AWSCredentials {
+    private func authorizeAction() async throws -> AWSCredentials {
+        try Task.checkCancellation()
+        if request == nil {
+            if status == .signInRequired { openSignInIfNeeded() }
+            else { startRequest(interactive: false) }
+        }
+        return try await waitForCredentials(canOpenSignIn: true)
+    }
+
+    private func openSignInIfNeeded() {
+        guard automaticallyOpensSignIn, !attemptedInteractiveRecovery, request == nil else { return }
+        signIn()
+    }
+
+    private func waitForCredentials(canOpenSignIn: Bool = false) async throws -> AWSCredentials {
         let id = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try await withCheckedThrowingContinuation { waiters[id] = $0 }
+            return try await withCheckedThrowingContinuation { waiters[id] = ($0, canOpenSignIn) }
         } onCancel: {
             Task { @MainActor [weak self] in self?.cancelWaiter(id) }
         }
     }
 
     private func cancelWaiter(_ id: UUID) {
-        waiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
+        waiters.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
         if waiters.isEmpty, status == .signingIn {
             generation += 1
             request?.cancel()
@@ -193,13 +214,14 @@ public final class AuthorizationSession: AuthProviding {
         }
     }
 
-    private func startRequest(interactive: Bool) {
+    private func startRequest(interactive: Bool, backgroundRenewal: Bool = false) {
         generation += 1
         let generation = generation
         let profile = profile
         let provider = provider
         renewal?.cancel()
         renewal = nil
+        if interactive { attemptedInteractiveRecovery = true }
         status = interactive ? .signingIn : .refreshing
         request = Task { [weak self] in
             do {
@@ -217,6 +239,7 @@ public final class AuthorizationSession: AuthProviding {
                 self.credentials = credentials
                 self.credentialsExpiry = credentials.expiration
                 self.metadata = metadata
+                self.attemptedInteractiveRecovery = false
                 self.status = .ready
                 self.request = nil
                 self.completeWaiters(.success(credentials))
@@ -226,6 +249,11 @@ public final class AuthorizationSession: AuthProviding {
                 self.request = nil
                 if platform.isRejectedAuthorization(error) {
                     self.status = .signInRequired
+                    let needsSignIn = (backgroundRenewal && self.credentials != nil)
+                        || self.waiters.values.contains(where: { $0.canOpenSignIn })
+                    if !interactive, needsSignIn {
+                        self.openSignInIfNeeded()
+                    }
                 } else {
                     let message: String
                     if let authError = error as? AuthError {
@@ -249,7 +277,10 @@ public final class AuthorizationSession: AuthProviding {
         let deadlines = [credentialsExpiry, metadata?.accessTokenExpiry].compactMap { $0 }
         guard let deadline = deadlines.min() else { return }
         // A short-lived response must not cause a tight refresh loop.
-        let delay = max(30, deadline.timeIntervalSince(now()) - leadTime)
+        scheduleRenewal(after: max(30, deadline.timeIntervalSince(now()) - leadTime))
+    }
+
+    private func scheduleRenewal(after delay: TimeInterval) {
         let sleep = sleep
         renewal = Task { [weak self] in
             do {
@@ -267,7 +298,7 @@ public final class AuthorizationSession: AuthProviding {
     private func completeWaiters(_ result: Result<AWSCredentials, Error>) {
         let continuations = Array(waiters.values)
         waiters.removeAll()
-        for continuation in continuations { continuation.resume(with: result) }
+        for waiter in continuations { waiter.continuation.resume(with: result) }
     }
 }
 

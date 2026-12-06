@@ -144,9 +144,10 @@ review an export before sharing it.
 
 The app shares authorization between desktop, browser and editor preparation. It attempts silent
 renewal five minutes before known credential/token expiry. When renewal requires interaction,
-the menu shows **Sign In Required** and **Sign In with SSO**, independently of notification
-permission. One explicit login resumes pending operations in the same selected context; changing
-the profile or stopping the operation cancels that recovery. Established transports remain
+Windows opens the default browser automatically for the active profile. If sign-in needs another
+attempt, use **Sign In with SSO** in the menu. The menu shows **Sign In Required** independently
+of notification permission. Signing in resumes pending operations for the selected profile.
+Changing the profile or stopping the operation cancels that recovery. Established transports remain
 separate from authorization for new operations. Token/role expiry is not an SSO session deadline,
 and successful login is not proof that a disconnected editor reconnected.
 On installed v0.6.0, desktop **Reconnect** does not renew the separate editor lease. After an
@@ -175,7 +176,7 @@ Legacy releases need one explicit **Open VS Code** to establish this recovery in
 Recovery waits up to 30 minutes for the workstation/SSM without starting a stopped instance;
 **Cancel Recovery** stops the wait. Changed physical instances require **Review Replacement
 Workstation** before fresh binding under the same SSH authority. Changed account/role/selector/user
-is refused, not treated as a replacement. Sign-in remains an explicit SSO action.
+is refused, not treated as a replacement. Complete any required sign-in in the browser.
 
 After an expected VM replacement, choose **Review Replacement Workstation…**, verify the new
 instance/user, choose **Continue**, then retry the existing VS Code window. Desktop **Reconnect**

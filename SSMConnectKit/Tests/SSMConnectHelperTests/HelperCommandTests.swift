@@ -34,6 +34,31 @@ struct HelperCommandTests {
                 return nil
             }
         }
+        var openedURLs: [String] {
+            all.compactMap {
+                if case let .event(_, "shell", "openURL", fields) = $0 { return fields["url"] }
+                return nil
+            }
+        }
+    }
+
+    private struct BrowserAuth: AuthProviding {
+        static let signInURL = URL(string: "https://example.test/activate")!
+        let mock: MockAuthProvider
+        let requests: ShellRequests
+
+        func authenticate(profile: ConnectionProfile) async throws -> AWSCredentials {
+            try await mock.authenticate(profile: profile)
+        }
+
+        func refreshIfNeeded(profile: ConnectionProfile) async throws -> AWSCredentials {
+            try await mock.refreshIfNeeded(profile: profile)
+        }
+
+        func signIn(profile: ConnectionProfile) async throws -> AWSCredentials {
+            requests.openURL(Self.signInURL)
+            return try await mock.signIn(profile: profile)
+        }
     }
 
     struct Keys: SSHKeyGenerating {
@@ -137,7 +162,8 @@ struct HelperCommandTests {
                         tunnelProvider: (any TunnelProvider)? = nil,
                         sshProvider: (any SSHTunnelProviding)? = nil,
                         keyValues: any KeyValueStoring = InMemoryKeyValueStore(),
-                        agentLocalPort: @escaping @Sendable (Int) throws -> Int = { $0 }) async throws -> Fixture {
+                        agentLocalPort: @escaping @Sendable (Int) throws -> Int = { $0 },
+                        automaticallyOpensSignIn: Bool? = nil, signInOpensBrowser: Bool = false) async throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("helper-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let readiness = Ready()
@@ -163,7 +189,8 @@ struct HelperCommandTests {
                                            attributes: [.posixPermissions: 0o755])
         #endif
         let services = HelperServices(
-            platform: platform, auth: auth, ec2: ec2, ssm: ssm, secrets: MockSecretsService(),
+            platform: platform, auth: signInOpensBrowser ? BrowserAuth(mock: auth, requests: requests) : auth,
+            ec2: ec2, ssm: ssm, secrets: MockSecretsService(),
             instanceConnect: Connect(), tunnel: tunnelProvider ?? tunnel, sshTunnel: sshProvider ?? ssh, keyGenerator: Keys(),
             dcv: ShellDCVLauncher(requests: requests, directory: root, viewerInstalled: { true },
                                   writePrivate: { data, url in try data.write(to: url) }, cleanupDelay: dcvCleanupDelay,
@@ -177,7 +204,8 @@ struct HelperCommandTests {
             browserExecutable: { _ in browserSupported ? root.appendingPathComponent("chrome").path : nil },
             browserProfiles: root.appendingPathComponent("Browsers", isDirectory: true), requests: requests)
         let quit = AppQuitHandler()
-        let runtime = HelperRuntime(services: services, pollInterval: .milliseconds(5), quit: quit)
+        let runtime = HelperRuntime(services: services, pollInterval: .milliseconds(5), quit: quit,
+                                    automaticallyOpensSignIn: automaticallyOpensSignIn)
         let outbox = Outbox()
         let session = HelperSession(build: "b", commands: runtime.commands(), send: { outbox.send($0) })
         await session.receive(.hello(build: "b", protocolVersion: 1))
@@ -546,7 +574,8 @@ struct HelperCommandTests {
     @Test("A connect after a rejected refresh reports that sign-in is required, then resumes after one explicit sign-in")
     func signInRequiredThenResume() async throws {
         let auth = MockAuthProvider(refreshOutcome: .failure(AuthError.signInRequired))
-        let f = try await Self.fixture(auth: auth, isRejectedAuthorization: { ($0 as? AuthError) == .signInRequired })
+        let f = try await Self.fixture(auth: auth, isRejectedAuthorization: { ($0 as? AuthError) == .signInRequired },
+                                       automaticallyOpensSignIn: false)
         try await Self.save(f, Self.configured())
         await f.session.receive(.command(id: "c", name: "connect", arguments: [:]))
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -562,6 +591,75 @@ struct HelperCommandTests {
         #expect(f.outbox.events("authorization").last == "ready")
         #expect(auth.authenticateCallCount == 1)
         await Self.run(f, "d", "disconnect")
+    }
+
+    @Test("An expired login opens the browser and resumes the pending connect", arguments: [false, true])
+    func expiredLoginOpensBrowser(retryManually: Bool) async throws {
+        let auth = MockAuthProvider(refreshOutcome: .failure(AuthError.signInRequired))
+        if retryManually { auth.authenticateOutcome = .failure(AuthError.signInRequired) }
+        #if os(Windows)
+        let policy: Bool? = nil // Exercise the real Windows default.
+        #else
+        let policy: Bool? = true
+        #endif
+        let f = try await Self.fixture(auth: auth, isRejectedAuthorization: { ($0 as? AuthError) == .signInRequired },
+                                       automaticallyOpensSignIn: policy, signInOpensBrowser: true)
+        defer { f.runtime.authorization.cancel() }
+        try await Self.save(f, Self.configured())
+        await f.session.receive(.command(id: "c", name: "connect", arguments: [:]))
+        let url = BrowserAuth.signInURL.absoluteString
+        if retryManually {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while f.runtime.authorization.status != .signInRequired || f.outbox.openedURLs.isEmpty {
+                try #require(ContinuousClock.now < deadline, "Automatic sign-in did not finish.")
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(f.outbox.openedURLs == [url])
+            #expect(f.outbox.result("c") == nil)
+            auth.authenticateOutcome = .success(.stub)
+            await f.session.receive(.command(id: "s", name: "signIn", arguments: [:]))
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while f.outbox.result("c") == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let expectedAttempts = retryManually ? 2 : 1
+        #expect(f.outbox.openedURLs == Array(repeating: url, count: expectedAttempts))
+        guard case let .completed(value) = f.outbox.result("c") else {
+            await f.session.receive(.cancel(id: "c"))
+            await f.session.awaitIdle()
+            Issue.record("The connection did not resume after browser sign-in.")
+            return
+        }
+        #expect(value["state"] == ConnectionState.connected.rawValue)
+        #expect(auth.refreshCallCount == 1)
+        #expect(auth.authenticateCallCount == expectedAttempts)
+        await Self.run(f, "d", "disconnect")
+    }
+
+    @Test("Background renewal opens the browser only when silent refresh is rejected", arguments: [false, true])
+    func backgroundRenewalSignIn(rejected: Bool) async throws {
+        let shortLived = AWSCredentials(accessKeyId: "fixture", secretAccessKey: "fixture", sessionToken: "fixture",
+                                        expiration: Date().addingTimeInterval(120))
+        let auth = MockAuthProvider(refreshOutcome: .success(shortLived))
+        let f = try await Self.fixture(auth: auth, isRejectedAuthorization: { ($0 as? AuthError) == .signInRequired },
+                                       automaticallyOpensSignIn: true, signInOpensBrowser: true)
+        defer { f.runtime.authorization.cancel() }
+        let profile = Self.configured()
+        try await Self.save(f, profile)
+        _ = try await f.runtime.authorization.authenticate(profile: profile)
+        #expect(f.outbox.openedURLs.isEmpty)
+
+        auth.refreshOutcome = rejected ? .failure(AuthError.signInRequired) : .success(.stub)
+        f.runtime.authorization.checkFreshness()
+        f.runtime.authorization.checkFreshness()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while f.runtime.authorization.status != .ready || auth.refreshCallCount < 2 {
+            try #require(ContinuousClock.now < deadline, "Authorization did not renew.")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(auth.refreshCallCount == 2)
+        #expect(f.outbox.openedURLs == (rejected ? [BrowserAuth.signInURL.absoluteString] : []))
     }
 
     @Test("Stopping the workstation is refused while not connected")
