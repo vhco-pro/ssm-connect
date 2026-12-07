@@ -244,6 +244,65 @@ None.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-07 | R-1 | spec | `dcc7b7e8621ce6a7260328bea3bc473bc0c9db18` | gpt-6.1-sol | procedural | Blocking and should-fix findings; revision required. |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter covers; Design / Interface and authentication, lines 114-120
+EVIDENCE: The design introduces a Swift executable target, but covers lists individual existing source directories and omits the new executable's source directory. The pinned feature-document standard requires coverage of every path that can affect the feature. Changes to the CLI entrypoint would therefore escape the binary's coverage-based freshness and cleanliness checks.
+PROPOSAL: Name the executable target's source path and include it in covers, together with any new CLI build or verification scripts.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Background, lines 81-85; Design / Lifetime and failures, lines 197-201; AC-10; Test Plan / AC-10
+EVIDENCE: The pinned delivery convention requires each affected artifact and its build and publication path to be named. The document requires standalone artifacts but names no CLI package formats, asset names or publishing routes. The existing routes publish GUI artifacts, as listed in .github/workflows/ci.yml:15-19; scripts/release.sh:200-201 packages the application bundle. Calling the proposed routes "actual publication paths" does not identify what AC-10 must exercise.
+PROPOSAL: Record the standalone artifact formats and map each to its planned build script, publication job and integrity checks. Raise unresolved distribution choices as owner questions.
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, lines 122-129 and 170-180; Design / Lifetime and failures, lines 191-195; AC-04 and AC-05; Test Plan / AC-04 and AC-05
+EVIDENCE: Persistent target bindings are required, but their publication and recovery rules are undefined. Serialization is specified only for known-hosts updates. Two first-use processes can resolve different instances before either publishes a binding, and concurrent replacement approvals can race between validation and publication. The document also leaves interrupted binding writes and incompatible binding versions undefined. The existing EditorRecoveryStore.swift:56-59 provides a read-modify-write operation, not a cross-process transaction.
+PROPOSAL: Define atomic binding publication with an expected previous value, including first use and approval, and fail closed on unreadable or incompatible state. Add concurrent publication and interrupted-write scenarios to AC-04's proof.
+
+FINDING: F-04
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Context / Owner summary, lines 41-44; Scope, lines 97-98; Design / Interface and authentication, lines 148-160; Design / Lifetime and failures, lines 185-195; AC-02; Test Plan / AC-02
+EVIDENCE: Scope allows commands to change remote data, while Design says retry starts a fresh attempt and does not duplicate a live channel. A command can finish its side effect before the transport fails to deliver its exit status. Retrying then can repeat the operation without duplicating any live channel. The document defines neither replay behavior after dispatch nor a proof for this uncertain outcome.
+PROPOSAL: Specify that the CLI never automatically replays a dispatched command and that transport failure can leave its remote outcome unknown. Test a disconnect after an observed side effect but before exit-status delivery, verifying that execution occurs only once.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, lines 41-43; Design / Interface and authentication, lines 162-167; AC-03; Test Plan / AC-03
+EVIDENCE: The design prohibits starting another authentication workflow, but AC-03's proof checks only browser launch, nonzero results and secret disclosure. ClientAuthProvider.swift:39-44 falls back to signIn, and lines 56-57 start device authorization. Suppressing openURL still permits registration, device authorization and polling, followed by an eventual nonzero result. That wrong implementation could pass the stated proof.
+PROPOSAL: Assert that headless authentication never invokes RegisterClient, StartDeviceAuthorization or device-code polling. Cover missing tokens, expired tokens and rejected silent refresh while retaining permitted silent refresh behavior.
+
+FINDING: F-06
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, lines 117-120; Design / Lifetime and failures, lines 185-195; AC-05 and AC-06; Test Plan / AC-05 and AC-06
+EVIDENCE: AC-06 requires owner death to leave no usable CLI-owned access, but its proof does not explicitly require killing the actual foreground process on each supported platform or observing surviving SSH and plugin processes. Mocked owner checks can pass while native children remain usable. The design also specifies no revocation deadline; the existing EditorProxy.swift:114-126 uses polling and a termination grace period.
+PROPOSAL: Define the permitted revocation interval and require native forced-owner-death scenarios on every supported platform. Observe transport termination and refusal of new channels while another CLI session and the GUI/editor session remain usable.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, lines 131-160; AC-03 and AC-08; Test Plan / AC-03 and AC-08
+EVIDENCE: The pinned AGENTS.md requires conventions/terminal-output.md for terminal interfaces. That standard requires labelled status output, plain non-TTY output, documented plain controls, NO_COLOR behavior and output-mode verification. The proposed interface defines streams and JSON fields but omits those requirements and their checks.
+PROPOSAL: Apply the terminal-output contract to CLI-generated diagnostics and human-readable listings, preserving remote command bytes. Add verification for redirected output, plain rendering, NO_COLOR values and undecorated JSON.
+
+FINDING: F-08
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Context / Owner summary, lines 36-43 and 46; Scope, lines 96-100; Design / Interface and authentication, lines 162-167; Design / Lifetime and failures, lines 191-195; AC-05 and AC-07; Test Plan / AC-05 and AC-07
+EVIDENCE: Concurrent CLI processes reuse authentication services that can update the same SSO cache as the GUI or external login workflow. ClientAuthProvider.swift silently refreshes and writes the result, while SSOCacheReader.swift:37-67 replaces matching token and registration fields without checking whether the cache changed during the request. A delayed refresh can overwrite a newer login. The design addresses concurrent keys and leases but leaves this shared write boundary undefined.
+PROPOSAL: Settle how CLI refresh handles concurrent refresh and external login without overwriting newer credentials. Add a controlled race test in which a login replaces the cache before an older refresh completes, then verify the newer session remains usable.
 
 ## Sources
 
