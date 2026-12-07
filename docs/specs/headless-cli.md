@@ -1,0 +1,251 @@
+---
+status: draft
+status_description: "Owner decisions recorded; awaiting independent spec review."
+issue: null
+goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
+covers:
+  - linux/
+  - windows/
+  - SSMConnectKit/Package.swift
+  - SSMConnectKit/Sources/SSMConnectDomain/
+  - SSMConnectKit/Sources/SSMConnectWorkflow/
+  - SSMConnectKit/Sources/SSMConnectAWS/
+  - SSMConnectKit/Sources/SSMConnectMacOS/
+  - SSMConnectKit/Sources/SSMConnectWindows/
+  - SSMConnectKit/Sources/SSMConnectLinux/
+  - SSMConnectKit/Sources/SSMConnectProxy/
+  - SSMConnectKit/Sources/SSMConnectHelperCore/
+  - SSMConnectKit/Tests/
+  - packaging/
+  - project.yml
+  - .github/workflows/
+  - README.md
+---
+
+# Plan: Headless workstation CLI
+
+Provide a terminal entrypoint for a user or agent to reach a configured workstation through SSM
+without a graphical session or VS Code.
+
+## Context
+
+### Owner summary
+
+A server without a GUI cannot use the existing menu to prepare the SSH lease. A user or agent needs
+both an interactive shell and a way to run a command without starting a desktop. The proposed
+cross-platform CLI reads an existing local profile or a portable profile file, uses the user's AWS SSO
+session, and opens an SSH channel to the profile's mapped workstation user.
+
+The owner chose Swift, standalone packages for macOS, Windows and Linux, and a foreground process
+for each connection. The CLI needs a new non-editor preparation path and platform-specific
+process and packaging work. It refuses an expired login, an unexpected replacement or a changed
+host key with an actionable error. An external login workflow can refresh
+SSO; the CLI then retries only when invoked again. A stopped workstation is not started. The CLI
+keeps OpenSSH's exit-status behavior, including the ambiguity of exit code 255.
+
+Existing GUI, editor, desktop and browser flows stay unchanged. The CLI must not require VS Code
+or DCV and must not copy credentials from another machine. It uses a private temporary key and
+the current account's identity rather than a shared fallback user.
+
+The proposed checks cover real shell and command execution, session cleanup, authorization,
+concurrent use and replacement refusal on each supported platform without a display. They are
+planned, not observed. Swift is not installed on the current tooling server; a source inspection
+does not prove a new CLI will build or work on any platform. This draft has not had a spec review;
+acceptance would authorize task planning, not implementation, release or live workstation access.
+
+### Background
+
+The affected user has a central Linux tooling server with no GUI. Without a prepared lease, the
+managed SSH alias fails, so access requires a separate GUI recovery step after authentication.
+The simplest alternative is to sign in and prepare editor access from a GUI-equipped client.
+That does not solve access from this server. A foreground CLI removes the GUI dependency without
+requiring a permanent service.
+
+The Linux entrypoint starts `QApplication` and the tray-owned helper (`linux/src/main.cpp:25-38`).
+The README's headless desktop setting disables Viewer launch, but still describes a profile and
+menu-based connection (`README.md:106-120`). Editor recovery is a menu operation
+(`README.md:170-175`). The proxy requires a live, same-build, unexpired lease before AWS calls and
+refreshes the EC2 Instance Connect key for each channel
+(`SSMConnectKit/Sources/SSMConnectWorkflow/EditorProxy.swift:4-8,42-65`).
+The helper already exposes editor recovery as an internal command
+(`SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift:191-195`).
+
+The package already builds Swift helper and proxy products and shares the domain, workflow and
+AWS client layers across platforms (`SSMConnectKit/Package.swift:10-16,50-80`).
+The editor preparation path requires an installed editor and editor setup
+(`SSMConnectKit/Sources/SSMConnectWorkflow/RemoteDevelopmentStateMachine.swift:260-271`).
+The private helper provides no commands on macOS (`SSMConnectKit/Sources/SSMConnectHelper/main.swift:30-38`).
+Its Windows and Linux lease owner is process-based, while macOS checks an application bundle
+(`SSMConnectKit/Sources/SSMConnectWorkflow/LeaseOwner.swift:39-60`;
+`SSMConnectKit/Sources/SSMConnectMacOS/RemoteSSHBridge.swift:10-22`).
+The existing Fedora desktop package requires Qt and systemd (`packaging/linux/ssm-connect.spec:22-27`).
+Its build uses a static Swift runtime but still links system libcurl and builds separately for
+Fedora and Ubuntu (`packaging/linux/build-packages.sh:57-76`). Windows packages the Swift runtime
+DLLs (`packaging/windows/Build-Release.ps1:114-161`); macOS signs embedded helpers
+(`project.yml:61-107`). These are existing release paths, not proof of a CLI package.
+
+## Scope
+
+Provide terminal access on macOS, Windows and Linux using existing workstation profile data.
+The initial supported platform and architecture matrix matches the desktop release: macOS 14+
+Apple silicon, Windows 11 24H2+ x64, Fedora 43 x86-64 and Ubuntu 24.04 x86-64. Support an
+interactive SSH shell and a noninteractive command suitable for an agent. Support profile
+discovery and a portable profile file so a fresh headless host does not need the GUI to select
+its target.
+
+Existing GUI and VS Code behavior, desktop sessions, browser forwarding, profile-file contents
+and remote SSH server configuration remain unchanged. A remote command may change remote data
+when the caller requests it. This feature does not install an editor, change IAM permissions,
+provision a shared OS identity, copy SSO tokens, or
+provide a browser automation service. Other operating systems and architectures are out of scope.
+
+## Design
+
+### Terms
+
+| Term | Meaning |
+| --- | --- |
+| Shell | An interactive SSH session with terminal input, output and terminal sizing. |
+| Command | One explicitly supplied remote command executed through SSH without requiring a terminal. |
+| Profile | Existing local SSM Connect profile data or a validated portable profile file. |
+
+### Interface and authentication
+
+Add a Swift executable target to `SSMConnectKit/Package.swift`. Its thin terminal
+interface calls shared Swift profile, AWS and transport workflows directly. Extract reusable
+access preparation from the editor path instead of invoking `openEditor` or requiring an editor.
+Provide a per-platform composition for tool discovery, private files, process identity and
+terminal handling. The existing private helper protocol is not a public CLI, and on macOS has
+no production command composition. A CLI-owned process therefore needs an owner check supported
+on all three platforms; the current macOS app-bundle-only owner must keep working unchanged.
+
+The CLI lists available local profiles and identifies each by stable ID and name. A connection
+selects one profile explicitly by ID, an unambiguous name, or a portable file path. Ambiguous or
+invalid selections fail without contacting AWS. A portable file is read and validated without
+attaching it to or modifying the app's local profile store. Portable documents have their own
+UUID distinct from the local profile UUID (`SSMConnectKit/Sources/SSMConnectDomain/PortableProfile.swift:59-77`):
+persist any CLI target binding under the selected source kind and stable ID, and compare the
+account, role, SSO authority, region, tag selector and resolved user before reuse. An ID reused
+with changed identity must fail closed instead of inheriting the old target's approval.
+
+The proposed executable is `ssm-connect-cli`, leaving the existing desktop executable name
+unchanged. Its interface is:
+
+```text
+ssm-connect-cli profiles [--json]
+ssm-connect-cli shell (--profile <id-or-name> | --profile-file <path>)
+ssm-connect-cli exec (--profile <id-or-name> | --profile-file <path>) -- <remote-command>
+ssm-connect-cli review-replacement (--profile <id-or-name> | --profile-file <path>)
+ssm-connect-cli approve-replacement (--profile <id-or-name> | --profile-file <path>) --previous <instance-id> --replacement <instance-id> --user <user>
+```
+
+`profiles --json` returns `{"schema_version":1,"profiles":[{"id":"...","name":"..."}]}`.
+The CLI reads the app's actual user-scoped profile store on each platform without changing the
+selected GUI profile. In particular, macOS needs the app's preferences domain, not the CLI
+process's default domain. A missing or unreadable local store is reported explicitly; a portable
+file can still be selected independently. No profile contents or SSO tokens enter the listing.
+
+The shell operation opens an interactive SSH session. The command operation sends the user-supplied
+remote command to the mapped workstation user and streams stdout and stderr. CLI diagnostics go
+to stderr, not the command's stdout; remote stderr can share that stream with SSH diagnostics.
+A terminal is allocated only for the interactive form.
+Command text is one explicit remote shell command string; the CLI passes it as one SSH argument
+without locally evaluating it. The caller is responsible for remote-shell syntax. Native tests
+must exercise spaces, quotes, Unicode and empty inputs on Windows and POSIX, as process argument
+handling differs across platforms.
+
+OpenSSH returns the remote exit status or 255 on transport failure
+([ssh(1)](https://man.openbsd.org/ssh.1#EXIT_STATUS)). Consequently a remote exit of 255 cannot
+be distinguished from SSH failure using the process exit code alone. The CLI preserves that
+behavior and documents 255 as ambiguous; it never reports it as success.
+
+Use the profile's account, SSO start URL, SSO region, resource region, tag selector and mapped or explicitly configured
+user. Reuse the shared auth and SSH-over-SSM services and the bundled Session Manager plugin.
+If authorization needs interaction, exit nonzero and identify the profile and SSO authority to
+refresh; show an AWS CLI session name only when it can be resolved unambiguously from local config.
+Do not open a browser, ask for a password, or start a second authentication workflow.
+Once the session is refreshed, a new invocation can connect. Do not copy tokens or keys, print
+credentials, disable TLS or fall back to a public IP or shared OS user.
+
+Use an owner-only ephemeral SSH key and authorize it with EC2 Instance Connect for each channel.
+Check the target is unique and unchanged, and preserve the existing SSH host-key policy
+(`SSMConnectKit/Sources/SSMConnectWorkflow/RemoteSSH.swift:111-113`). A changed host key fails.
+First use accepts a previously unseen key as the existing editor policy does, and documents that
+trust-on-first-use is not independent verification. Store the key in an owner-only known-hosts
+file and serialize concurrent updates; never replace a changed key automatically.
+An instance replacement requires an explicit confirmation bound to the displayed profile, account,
+region, old instance, new instance and user. `review-replacement` displays those values without
+changing the binding. `approve-replacement` requires the exact displayed old instance, new instance
+and user, re-resolves the selected profile and target, and refuses changed values. A later shell or
+command prepares a new channel. Shell and command invocations never approve a replacement implicitly.
+Do not treat first use as proof of the remote host's identity.
+
+### Lifetime and failures
+
+The foreground owner keeps the key and any lease valid only while its connection
+is active. On normal exit, cancellation or startup failure it closes owned processes and removes
+its own temporary material. An unexpected owner death must make the lease unusable; a later run
+may clean up only material it can prove is its own. SSH, plugin or AWS failures return nonzero
+and an actionable diagnostic. A remote command's failure is not reported as CLI success.
+
+Concurrent invocations must not replace one another's key or lease, and cancellation of one
+must not close the other or an existing GUI/editor session. A changed profile or target during
+preparation fails closed. Retry starts a fresh attempt and does not duplicate a live channel.
+Upgrade or rollback must leave existing GUI-owned leases and settings untouched; an incompatible
+helper or lease must fail before an AWS call.
+
+Standalone CLI release artifacts for each supported platform must not require installing the GUI
+package or its Qt, WPF or desktop-session dependencies. Each package must locate a same-build plugin
+and proxy, include required runtime libraries and notices, and preserve the existing release's
+signing and integrity checks. Installation must not require the user to install a Swift toolchain.
+The CLI must operate without a display, editor, browser or desktop session.
+
+When the workstation is stopped, the CLI reports that state and exits without starting it.
+
+## Acceptance Criteria
+
+- [ ] AC-01: On each supported platform without a display or editor, a user can select an existing local profile or a validated portable profile and reach the mapped workstation user with an interactive shell.
+- [ ] AC-02: A noninteractive caller can run an explicitly supplied remote command and receive stdout, stderr and OpenSSH's exit status, with exit code 255 documented as ambiguous.
+- [ ] AC-03: Expired SSO, ambiguous or invalid profiles, unavailable dependencies and denied AWS authorization produce actionable nonzero failures without an interactive browser or credential disclosure.
+- [ ] AC-04: The connection uses the profile's account, selector and user through SSH over SSM, with a temporary key and host-key checking; a changed target or host key cannot be silently accepted.
+- [ ] AC-05: Concurrent CLI connections and an existing GUI/editor connection retain independent ownership, and ending one does not disrupt the others.
+- [ ] AC-06: Normal exit, cancellation, failure and owner death leave no usable CLI-owned access after the owner ends, without deleting another session's state.
+- [ ] AC-07: Existing GUI and editor flows and settings remain usable across CLI installation, upgrade and rollback on each supported platform.
+- [ ] AC-08: Help and user documentation explain profile selection, shell and command invocation, authentication recovery, target verification and the selected stopped-workstation behavior.
+- [ ] AC-09: CLI use follows the definitions of shell, command and profile in this document.
+- [ ] AC-10: Standalone release artifacts for every supported platform provide a usable CLI and its compatible dependencies without installing the GUI package or a Swift toolchain.
+- [ ] AC-11: A stopped workstation is reported without changing its power state.
+
+## Test Plan
+
+| Criterion | Proof |
+| --- | --- |
+| AC-01 | On each supported platform without a graphical session, VS Code or DCV, use a local profile and a portable file against an explicitly authorized test workstation; verify interactive input, output, resize and mapped user. |
+| AC-02 | On each supported platform run a command with distinct stdout and stderr and exit codes 0, 7 and 255; separately induce an SSH failure and verify both 255 outcomes are treated as ambiguous. Test spaces, quotes, Unicode and empty inputs without local shell evaluation. |
+| AC-03 | Per-platform tests use missing dependencies, expired SSO, denied authorization, duplicate names and malformed files; assert no AWS call for preflight failures, no browser launch, nonzero results and no seeded secrets in output or state. Verify the app's real profile store is read without modifying its selection and the JSON profile listing has only the documented fields. |
+| AC-04 | With fake AWS and SSH services, verify account, instance, user and stable profile binding and per-channel key authorization; reject an unexpected instance, changed host key and unapproved replacement. Verify review displays the old and new targets, explicit approval succeeds only for an unchanged candidate, and shell and command never approve it. Repeat SSH-over-SSM on each supported platform against an authorized disposable workstation. |
+| AC-05 | Automated concurrent-session tests and an authorized integration scenario on each supported platform keep two CLI sessions and one existing GUI/editor session alive while each CLI session is stopped in turn. |
+| AC-06 | Tests inject cancellation and failures before and after each resource creation, plus process death; verify owner checks, cleanup and another session's retained files and transport. |
+| AC-07 | Native install, upgrade and rollback tests on each supported platform preserve seeded GUI settings and an unrelated lease; existing editor and GUI regression suites pass. |
+| AC-08 | Run the documented commands in clean headless environments on each supported platform, including authentication and target-change failure paths, and compare the help with the supported interface. |
+| AC-09 | Check help, documentation and tests use the glossary meanings and distinguish interactive shell from noninteractive command execution. |
+| AC-10 | Build the standalone macOS, Windows, Fedora and Ubuntu release artifacts through their actual publication paths; inspect contents and signatures or checksums as applicable, install on clean matching hosts and run the CLI without Swift or a GUI. |
+| AC-11 | Use a stopped authorized test workstation and fake AWS services to verify a nonzero diagnostic and that no start operation is requested. |
+
+## Tasks
+
+None yet; written once the document is planned.
+
+## Open Questions
+
+None.
+
+## Review Log
+
+| Date | Review | Kind | Commit | Model | Isolation | Outcome |
+| --- | --- | --- | --- | --- | --- | --- |
+
+## Sources
+
+- [Remote VS Code specification](https://github.com/vhco-pro/ssm-connect/blob/cbd7afed5a45c9b836d08370ba6e8ae377b7ca4e/docs/specs/remote-vscode.spec.md): existing lease ownership, SSM transport and replacement boundaries.
+- [OpenSSH ssh(1)](https://man.openbsd.org/ssh.1#EXIT_STATUS): command execution and the 255 exit-status ambiguity.
