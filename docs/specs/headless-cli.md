@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Owner decisions recorded; awaiting independent spec review."
+status_description: "Independent review found a blocker; decisions and revision pending."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
@@ -50,8 +50,9 @@ the current account's identity rather than a shared fallback user.
 The proposed checks cover real shell and command execution, session cleanup, authorization,
 concurrent use and replacement refusal on each supported platform without a display. They are
 planned, not observed. Swift is not installed on the current tooling server; a source inspection
-does not prove a new CLI will build or work on any platform. This draft has not had a spec review;
-acceptance would authorize task planning, not implementation, release or live workstation access.
+does not prove a new CLI will build or work on any platform. The first independent spec review found a blocker and design gaps. The decisions below and a new
+review are needed before acceptance, which would authorize task planning, not implementation,
+release or live workstation access.
 
 ### Background
 
@@ -238,7 +239,64 @@ None yet; written once the document is planned.
 
 ## Open Questions
 
-None.
+### Q1: How should the standalone CLI be distributed?
+
+**Recommendation:** A. Archives are straightforward to install without the desktop packages.
+
+| Option | You get | It costs |
+| --- | --- | --- |
+| **A. Archives** | A macOS and Linux tarball per supported platform, and a Windows ZIP, each with a checksum; macOS stable binaries are signed and notarized. | Users unpack and place the executable themselves. |
+| **B. Native installers** | A macOS installer package, Windows MSI, Fedora RPM and Ubuntu DEB, independent of desktop installation, with checksums and macOS stable signing and notarization. | Each installer needs its own installation, upgrade and removal tests. |
+
+**Why this is yours:** This chooses the installation and release experience.
+
+### Q2: How should concurrent processes publish workstation bindings?
+
+**Recommendation:** A. One short cross-process lock makes first binding and replacement approval
+use the same rule.
+
+| Option | You get | It costs |
+| --- | --- | --- |
+| **A. Locked transaction** | Each process locks the binding, validates the expected prior value, and atomically publishes its change. Unreadable or incompatible state fails closed. | Processes contend briefly for a lock and must recover safely after an interrupted writer. |
+| **B. Atomic compare-and-swap** | A process publishes only if the binding still has the expected prior value, without holding a lock across the transaction. Unreadable or incompatible state fails closed. | The implementation needs a portable conditional-publication mechanism and conflict handling. |
+
+**Why this is yours:** This chooses how parallel connections and replacement approvals coordinate.
+
+### Q3: Should a dispatched command ever be retried automatically?
+
+**Recommendation:** A. A transport failure can leave the remote outcome unknown; repeating a command
+could repeat its side effects.
+
+| Option | You get | It costs |
+| --- | --- | --- |
+| **A. Never replay** | The CLI never automatically replays a dispatched command; the caller decides whether an uncertain outcome is safe to retry. | A caller must handle recovery. |
+| **B. Explicit unsafe retry** | A caller may opt in to automatic replay after a transport failure. Without that opt-in, the CLI never replays a dispatched command. | An opted-in command can execute more than once, and the CLI needs retry limits and documentation. |
+
+**Why this is yours:** This determines whether automation can repeat remote side effects.
+
+### Q4: How quickly must access end after the foreground owner is killed?
+
+**Recommendation:** A. The existing editor proxy polls every 250 ms and allows a five-second
+termination grace period.
+
+| Option | You get | It costs |
+| --- | --- | --- |
+| **A. Six seconds** | On a responsive host, new channels are refused immediately and the owned transport ends within six seconds. | Native tests must verify the bound on each platform. |
+| **B. Thirty seconds** | The same refusal and termination guarantee with a 30-second bound on a responsive host. | An existing channel can remain usable longer after owner death. |
+
+**Why this is yours:** This sets the exposure window for a killed connection owner.
+
+### Q5: How should the CLI handle SSO token refresh alongside other clients?
+
+**Recommendation:** A. Read the existing login without writing its shared cache, and ask for an
+external refresh when it expires.
+
+| Option | You get | It costs |
+| --- | --- | --- |
+| **A. External refresh** | The CLI reads a valid shared SSO token but never refreshes or writes it; a user refreshes the login externally when needed. | Connections cannot silently renew an expiring token. |
+| **B. Separate CLI login** | The CLI uses a separately established, isolated SSO cache and may silently refresh that cache without altering the desktop or AWS CLI login. | A user must establish and maintain another login, and the CLI needs isolated cache configuration and tests. |
+
+**Why this is yours:** This chooses whether headless and desktop clients share a login and how renewal works.
 
 ## Review Log
 
