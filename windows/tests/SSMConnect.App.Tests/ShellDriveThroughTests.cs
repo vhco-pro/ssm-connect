@@ -444,7 +444,20 @@ public sealed class OpenUrlTests
     [InlineData("http://127.0.0.1.example.com/", false)]
     [InlineData("file:///C:/Windows/win.ini", false)]
     [InlineData("javascript:alert(1)", false)]
-    public void TheShellOpensHttpsAndLocalForwardPagesOnly(string url, bool opens) => Assert.Equal(opens, WindowsShellPlatform.Opens(url));
+    public void TheShellOpensHttpsAndLocalForwardPagesOnly(string url, bool opens)
+    {
+        var launch = WindowsShellPlatform.BrowserLaunch(url);
+        if (!opens)
+        {
+            Assert.Null(launch);
+            return;
+        }
+
+        Assert.NotNull(launch);
+        Assert.True(launch.UseShellExecute);
+        Assert.Equal("open", launch.Verb);
+        Assert.Equal(new Uri(url).AbsoluteUri, launch.FileName);
+    }
 }
 
 /// <summary>The profile file dialogs offer exactly the files the helper reads and writes, as macOS does.</summary>

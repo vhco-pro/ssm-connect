@@ -107,19 +107,23 @@ package struct HelperServices {
     private let pollInterval: Duration
 
     /// `quit` is where the runtime registers its own quit work; the helper's exit runs it.
-    package init(services: HelperServices, pollInterval: Duration = .milliseconds(50), quit: AppQuitHandler = .shared) {
+    package init(services: HelperServices, pollInterval: Duration = .milliseconds(50), quit: AppQuitHandler = .shared,
+                 automaticallyOpensSignIn: Bool? = nil) {
         self.services = services
         self.pollInterval = pollInterval
         profiles = ProfileStore(store: services.keyValues, files: services.profileFiles)
         let profile = profiles.activeProfile
-        authorization = AuthorizationSession(platform: services.platform, profile: profile, provider: services.auth)
         let log = ConnectionLog()
         self.log = log
         #if os(Windows)
         let reconnectNotificationDelay: Duration? = .seconds(15)
+        let platformOpensSignIn = true
         #else
         let reconnectNotificationDelay: Duration? = nil
+        let platformOpensSignIn = false
         #endif
+        authorization = AuthorizationSession(platform: services.platform, profile: profile, provider: services.auth,
+            automaticallyOpensSignIn: automaticallyOpensSignIn ?? platformOpensSignIn)
         connection = ConnectionStateMachine(platform: services.platform, authProvider: authorization, ec2: services.ec2,
             ssm: services.ssm, tunnel: services.tunnel, secrets: services.secrets, dcv: services.dcv,
             readiness: services.readiness, tunnelListener: services.tunnelListener, instanceIds: services.instanceIds,
@@ -792,9 +796,8 @@ package struct HelperServices {
 
     /// Emits a state event at each change until the workflow settles. Cancelling the command runs
     /// `cancel`, which returns once the workflow is torn down, and sends that state, since the tray
-    /// shows the last state event. The authorization status is streamed alongside as its own
-    /// workflow: a connect waiting for an explicit sign-in shows `signInRequired`, so the shell can
-    /// tell the user to sign in, and the action resumes once they have.
+    /// shows the last state event. Authorization status is streamed alongside as its own workflow
+    /// so the shell can show whether a pending action needs sign-in or is waiting for it to finish.
     private func follow(_ workflow: String, _ events: EventSink, cancel: @escaping () async -> Void,
                         _ check: () -> Progress) async throws -> [String: String] {
         var last = ""
