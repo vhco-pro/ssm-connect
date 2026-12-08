@@ -309,6 +309,7 @@ None.
 | 2026-12-07 | R-1 | spec | `dcc7b7e8621ce6a7260328bea3bc473bc0c9db18` | gpt-6.1-sol | procedural | Blocking and should-fix findings; revision required. |
 | 2026-12-08 | R-2 | spec | `e8d0af8d95ba5ab6d709eae863ee124798ca2f56` | gpt-6.1-sol | procedural | One blocking coverage finding and four should-fix findings. |
 | 2026-12-08 | R-3 | spec | `8d4457917a3eefe6046e7074ce9b52224b4ee34e` | gpt-6.1-sol | procedural | One blocking coverage finding, two should-fix findings and one nit. |
+| 2026-12-08 | R-4 | spec | `9691542be437bd426d6f724b19eff05e0be7b061` | gpt-6.1-sol | procedural | One blocking coverage finding and two nits. |
 
 ### R-1
 
@@ -434,6 +435,29 @@ SEVERITY: nit
 WHERE: Context / Background, lines 89-90; Design / Interface and authentication, lines 211-214; Sources
 EVIDENCE: The editor prerequisite citation points to RemoteDevelopmentStateMachine.swift:254-257, while the editor and setup checks are now at 254-257. Sources also omits ssh_config(5), which Design cites for connection-sharing behavior.
 PROPOSAL: Refresh the editor prerequisite citation and add ssh_config(5) to Sources with the claim it supports.
+
+### R-4
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter / covers; Design / Lifetime and failures, artifact table; Test Plan / AC-07 and AC-10
+EVIDENCE: The revision addressing R-3 F-01 broadens package and script coverage but still omits LICENSE and contracts/. packaging/linux/build-packages.sh:102-108 reads contracts/macos-parity.json and runs the parity test during the named package build; lines 122 and 130 copy the root LICENSE into its payloads. packaging/windows/Build-Release.ps1:185 also copies that LICENSE. Changes to these tracked build and verification inputs escape coverage-based review freshness checks, contrary to the pinned feature-document standard.
+PROPOSAL: Add LICENSE and contracts/ to covers.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: Context / Owner summary, lines 38-39; Design / Lifetime and failures, lines 217-230; Acceptance Criteria / AC-06; Test Plan / AC-06
+EVIDENCE: The revision addressing R-3 F-02 narrows AC-06 to ending owned transports and explicitly permits reuse of a killed run's remaining private key during the EIC authorization window. The summary still says access ends on owner death within the polling and grace bounds, and Design opens by saying the key remains valid only while the connection is active. These broader statements obscure the limitation now stated immediately afterward.
+PROPOSAL: Describe the bound consistently as termination of CLI-owned transports. Include the remaining private-key authorization window in the owner summary.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: nit
+WHERE: Design / Interface and authentication, lines 124-127; Design / Lifetime and failures, lines 223-225; Sources
+EVIDENCE: This revision introduces citations to [swift-argument-parser](https://github.com/apple/swift-argument-parser) and [SendSSHPublicKey](https://docs.aws.amazon.com/ec2-instance-connect/latest/APIReference/API_SendSSHPublicKey.html), but neither appears in Sources. The pinned feature-document standard requires Sources to list external pages read and the claims they support.
+PROPOSAL: Add both sources with their supported claims.
 
 ## Sources
 
