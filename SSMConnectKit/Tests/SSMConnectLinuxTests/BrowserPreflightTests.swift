@@ -27,8 +27,8 @@ struct BrowserPreflightTests {
         let discovery = LinuxBrowserDiscovery(candidates: .init(chrome: [chrome], zen: []))
         // The production wiring: the helper's browser preflight asks discovery for a supported executable.
         let opener = ShellBrowserOpener(requests: ShellRequests(), executable: { profile in
-            guard let choice = profile.webForwards?.browser, let mode = profile.webForwards?.browserMode else { return nil }
-            return discovery.supported(choice, mode: mode)?.executable.path
+            guard let configuration = profile.webForwards, let mode = configuration.browserMode else { return nil }
+            return discovery.supported(configuration.resolvedBrowser, mode: mode)?.executable.path
         }, profiles: root.appendingPathComponent("Browsers", isDirectory: true))
         var profile = ConnectionProfile(name: "Workstation", ssoStartUrl: "https://d-0123456789.awsapps.com/start",
                                         ssoRegion: "eu-west-1", accountId: "111122223333", roleName: "Admin",

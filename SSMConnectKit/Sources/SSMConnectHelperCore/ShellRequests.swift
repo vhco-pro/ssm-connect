@@ -135,8 +135,8 @@ package struct ShellDCVLauncher: DCVLaunching {
     }
 
     package func open(profile: ConnectionProfile) async throws {
-        guard let configuration = profile.webForwards, let choice = configuration.browser,
-              let path = executable(profile) else { throw CapabilityError.missing(.browser) }
+        guard let configuration = profile.webForwards, let path = executable(profile) else { throw CapabilityError.missing(.browser) }
+        let choice = configuration.resolvedBrowser
         try BrowserPrivateFiles.directory(profiles)
         let directory = profiles.appendingPathComponent(profile.id.uuidString, isDirectory: true)
         try BrowserPrivateFiles.directory(directory)

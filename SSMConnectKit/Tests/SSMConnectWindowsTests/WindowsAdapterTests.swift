@@ -221,7 +221,43 @@ struct WindowsAdapterTests {
         #expect(discovery.supported(.chrome, mode: .existing) == nil)
         #expect(discovery.supported(.zen, mode: .existing) == nil)
         #expect(discovery.supported(.zen, mode: .separate) == nil)
+        #expect(discovery.supported(.edge, mode: .separate) == nil)
         #expect(WindowsBrowserDiscovery(environment: [:]).installedSupported().isEmpty)
+    }
+
+    @Test("Separate Browser accepts Chrome Canary, Edge and other Chromium-based browsers without Chrome stable")
+    func chromiumBrowsers() throws {
+        let root = try Self.temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = root.appendingPathComponent("Local", isDirectory: true)
+        let programFiles = root.appendingPathComponent("PF86", isDirectory: true)
+        func install(_ base: URL, _ folder: String, _ executable: String, _ library: String, _ version: String) throws -> URL {
+            let application = base.appendingPathComponent(folder, isDirectory: true)
+            try FileManager.default.createDirectory(at: application.appendingPathComponent(version), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: application.appendingPathComponent(executable).path, contents: Data())
+            FileManager.default.createFile(atPath: application.appendingPathComponent(version).appendingPathComponent(library).path, contents: Data())
+            return application.appendingPathComponent(executable)
+        }
+        let canary = try install(local, "Google/Chrome SxS/Application", "chrome.exe", "chrome.dll", "161.0.8208.0")
+        let edge = try install(programFiles, "Microsoft/Edge/Application", "msedge.exe", "msedge.dll", "143.0.3650.75")
+        let brave = try install(local, "BraveSoftware/Brave-Browser/Application", "brave.exe", "chrome.dll", "143.1.85.118")
+        // A Chromium folder with no versioned library is a leftover, not an install.
+        let leftover = local.appendingPathComponent("Vivaldi/Application", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftover, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: leftover.appendingPathComponent("vivaldi.exe").path, contents: Data())
+
+        let discovery = WindowsBrowserDiscovery(environment: ["ProgramFiles(x86)": programFiles.path, "LOCALAPPDATA": local.path])
+        #expect(discovery.installedSupported().map(\.name) == ["Google Chrome Canary", "Microsoft Edge", "Brave"])
+        #expect(discovery.supported(.automatic, mode: .separate)?.executable == canary)
+        #expect(discovery.supported(.chrome, mode: .separate)?.version == "161.0.8208.0")
+        #expect(discovery.supported(.edge, mode: .separate)?.executable == edge)
+        #expect(discovery.supported(.edge, mode: .existing) == nil)
+        #expect(discovery.supported(.firefox, mode: .separate) == nil)
+
+        let braveOnly = WindowsBrowserDiscovery(environment: ["LOCALAPPDATA": local.path])
+        try FileManager.default.removeItem(at: canary.deletingLastPathComponent())
+        #expect(braveOnly.supported(.automatic, mode: .separate)?.executable == brave)
+        #expect(braveOnly.supported(.chrome, mode: .separate) == nil)
     }
 }
 #endif

@@ -743,6 +743,15 @@ struct HelperCommandTests {
         #expect(FileManager.default.fileExists(atPath: String(directory)))
         #expect(arguments.contains("--no-first-run") && arguments.last == "about:blank")
 
+        // A profile saved with Automatic stores no choice, and still opens with the Chromium routing.
+        var automatic = chrome
+        automatic.webForwards?.browser = nil
+        try await Self.save(f, automatic)
+        await Self.run(f, "a", "openBrowser")
+        guard case .completed = f.outbox.result("a") else { Issue.record("automatic: \(String(describing: f.outbox.result("a")))"); return }
+        let automaticArguments = (try #require(f.outbox.launches("browser").last)["arguments"] ?? "").split(separator: "\u{1F}").map(String.init)
+        #expect(automaticArguments.contains { $0.hasPrefix("--proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64,") })
+        #expect(automaticArguments.contains { $0.hasPrefix("--user-data-dir=") })
         // Zen keeps the same routing in its profile's preferences.
         var zen = chrome
         zen.webForwards?.browser = .zen

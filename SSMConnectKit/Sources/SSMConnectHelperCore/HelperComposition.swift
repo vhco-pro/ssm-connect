@@ -136,8 +136,8 @@ package enum HelperComposition {
                           },
                           owner: ProcessLeaseOwner(), sshAvailable: { sshPath() != nil }),
             browserExecutable: { profile in
-                guard let choice = profile.webForwards?.browser, let mode = profile.webForwards?.browserMode else { return nil }
-                return browserExecutable(choice, mode)
+                guard let configuration = profile.webForwards, let mode = configuration.browserMode else { return nil }
+                return browserExecutable(configuration.resolvedBrowser, mode)
             },
             browserProfiles: local.appendingPathComponent("Browsers", isDirectory: true),
             requests: requests)

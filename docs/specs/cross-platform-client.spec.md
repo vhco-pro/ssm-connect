@@ -61,7 +61,8 @@ and its start: an action, including a new editor channel from an open VS Code
 window, whose files were replaced or removed is refused with a request to
 restart or quit. A failed Linux install is repaired by
 installing again. macOS keeps support for installed Chrome and Zen versions.
-Windows supports installed Chrome in Separate Browser mode, including after an automatic update.
+Windows supports installed Chromium-based browsers (Chrome in any channel, Chromium, Edge, Brave,
+Vivaldi) in Separate Browser mode, including after an automatic update.
 Linux supports the Chrome version tested on that platform. Both defer Zen, Apply Browser Setup and
 Restore Browser Settings to [#38](https://github.com/vhco-pro/ssm-connect/issues/38).
 The DCV desktop becomes optional: the editor,
@@ -617,7 +618,9 @@ and explicitly confirmed workstation replacement.
 macOS keeps the browser support on the current default branch. The macOS
 `BrowserDescriptor.supports` check allows Chrome in Separate Browser mode and
 Zen in Separate Browser and Use My Browser modes across installed versions.
-Windows supports installed Chrome in Separate Browser mode. Linux supports Chrome in Separate
+Windows supports installed Chromium-based browsers in Separate Browser mode: Automatic picks the
+first of Chrome (stable, Beta, Dev, Canary), Chromium, Edge (any channel), Brave and Vivaldi; Chrome
+and Edge pick their own channels. An unset browser choice is Automatic. Linux supports Chrome in Separate
 Browser mode at the version pinned by its native tests. Both defer Zen, Apply Browser Setup and
 Restore Browser Settings to [#38](https://github.com/vhco-pro/ssm-connect/issues/38),
 as the owner decided on 2026-11-23. Until then, those actions are refused naming
