@@ -306,6 +306,7 @@ None.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-07 | R-1 | spec | `dcc7b7e8621ce6a7260328bea3bc473bc0c9db18` | gpt-6.1-sol | procedural | Blocking and should-fix findings; revision required. |
+| 2026-12-08 | R-2 | spec | `e8d0af8d95ba5ab6d709eae863ee124798ca2f56` | gpt-6.1-sol | procedural | One blocking coverage finding and four should-fix findings. |
 
 ### R-1
 
@@ -364,6 +365,43 @@ SEVERITY: should-fix
 WHERE: Context / Owner summary, lines 36-43 and 46; Scope, lines 96-100; Design / Interface and authentication, lines 162-167; Design / Lifetime and failures, lines 191-195; AC-05 and AC-07; Test Plan / AC-05 and AC-07
 EVIDENCE: Concurrent CLI processes reuse authentication services that can update the same SSO cache as the GUI or external login workflow. ClientAuthProvider.swift silently refreshes and writes the result, while SSOCacheReader.swift:37-67 replaces matching token and registration fields without checking whether the cache changed during the request. A delayed refresh can overwrite a newer login. The design addresses concurrent keys and leases but leaves this shared write boundary undefined.
 PROPOSAL: Settle how CLI refresh handles concurrent refresh and external login without overwriting newer credentials. Add a controlled race test in which a login replaces the cache before an older refresh completes, then verify the newer session remains usable.
+
+### R-2
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter / covers; Design / Interface and authentication, lines 125-127 and 197-202
+EVIDENCE: covers omits SSMConnectKit/AWSClient/. Package.swift:22 declares that in-tree dependency, and ClientServices.swift:19-23,85-87 delegates SSH session creation to it. Its authentication, request and transport behavior directly affects this feature. The pinned feature-document standard requires every affecting path in covers; changes to this client would escape coverage-based review freshness checks.
+PROPOSAL: Add SSMConnectKit/AWSClient/ to covers and check the remaining dependency and packaging inputs for the same omission.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Context / Owner summary, lines 43-49; Design / Interface and authentication, lines 179-182 and 210-220; Design / Lifetime and failures, lines 225-239; AC-04 through AC-06; Test Plan / AC-04 through AC-06
+EVIDENCE: The document requires independently owned transports but does not define whether SSH reads existing user or system configuration or reuses connection masters. RemoteSSH.swift:110-115 sets no connection-sharing controls. OpenSSH can reuse an existing ControlPath even with ControlMaster set to no, bypassing creation of a new proxy-owned transport. The specified concurrency tests do not seed an existing master or inherited sharing settings. See [OpenSSH connection-sharing rules](https://man.openbsd.org/ssh_config.5#ControlMaster).
+PROPOSAL: Define how CLI invocations exclude unowned connection sharing, preferably through isolated configuration and disabled sharing. Add a native scenario with an existing master and inherited sharing settings that verifies independent authorization, cancellation and owner-death cleanup.
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design / Terms, Command row; Design / Interface and authentication, lines 159 and 179-186; AC-02 and AC-09; Test Plan / AC-02 and AC-09
+EVIDENCE: Design requires passing the command as one SSH argument and explicitly requires testing empty inputs, but defines no expected result for exec -- "". OpenSSH sends a shell request when the command buffer is empty, rather than an exec request. Passing the empty string through can therefore open a shell and consume subsequent stdin instead of executing one supplied command. See [OpenSSH client_session2_setup](https://github.com/openssh/openssh-portable/blob/master/clientloop.c#L2676-L2702).
+PROPOSAL: Settle empty-command behavior explicitly, recommending a nonzero preflight refusal before AWS calls. Give the empty-input test a pass condition that excludes an implicit shell.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, interface block and lines 173-177; AC-08 and AC-12; Test Plan / AC-08 and AC-12
+EVIDENCE: The revision addressing R-1 F-07 requires an ASCII alternative and captures in both Unicode and ASCII, but exposes no argument, environment variable or configuration setting that selects ASCII. The interface lists only --json as an output control. The pinned terminal-output standard requires a documented alternative; two implementations could expose incompatible controls while satisfying the current prose.
+PROPOSAL: Name and document the ASCII selection control, including its scope and preservation of user data. Use that exact control in the output-mode proof.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, line 46; Design / Lifetime and failures, artifact table and lines 256-259; AC-10; Test Plan / AC-10
+EVIDENCE: The revision addressing R-1 F-02 names downloadable artifacts, but leaves the Homebrew formula's build and publication path unnamed and omits the separate WinGet submission route. ci.yml:286-311 describes the existing external sync-cask path, while lines 408-437 submit manifests through a separate winget job. Building the four packages and inspecting their contents, as AC-10's proof requires, can pass without either CLI package-manager channel being wired. The pinned delivery convention requires affected artifacts and their complete publication paths to be named.
+PROPOSAL: Identify the planned formula location and synchronization route, and the CLI manifest's route through WinGet submission. Extend the proof to verify that rendered formula and manifest URLs and checksums reference the standalone CLI artifacts.
 
 ## Sources
 
