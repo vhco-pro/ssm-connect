@@ -122,6 +122,9 @@ public sealed class ParityTests
             var host = new HelperHost(spawner, "build-1", HelperHostLimits.Default, TimeProvider.System);
             await host.StartAsync();
             rig.Controller = new ShellController(host, rig.Platform);
+            // The controller asks a ready helper for its profiles. The fake records frames from its own reader,
+            // so wait for that request: arriving late, it would be counted as a command a control sent.
+            await Eventually(() => rig.CommandsAfter(0).Contains("listProfiles"));
             return rig;
         }
 
@@ -268,7 +271,7 @@ public sealed class ParityTests
                     var start = rig.Count;
                     _ = rig.Controller.TriggerAsync(entry.Id, Arguments, values);
                     await Task.Delay(20);
-                    Assert.True(rig.CommandsAfter(start).Count == 0, $"{entry.Id} sent while unavailable in {name}");
+                    Assert.True(rig.CommandsAfter(start).Count == 0, $"{entry.Id} sent {string.Join(',', rig.CommandsAfter(start))} while unavailable in {name}");
                 }
             }
         }
