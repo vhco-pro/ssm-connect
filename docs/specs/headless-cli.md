@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Coverage fixed after R-3; owner chose not to re-review yet."
+status_description: "Revised after R-3; awaiting independent spec review."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
@@ -120,7 +120,11 @@ provide a browser automation service. Other operating systems and architectures 
 ### Interface and authentication
 
 Add a Swift executable target to `SSMConnectKit/Package.swift`. Its thin terminal
-interface calls shared Swift profile, AWS and transport workflows directly. Extract reusable
+interface calls shared Swift profile, AWS and transport workflows directly. Command-line parsing,
+subcommands, validation, help and shell completion use Apple's
+[swift-argument-parser](https://github.com/apple/swift-argument-parser), pinned with `exact:` like
+the package's other dependencies (`SSMConnectKit/Package.swift:18-25`), at 1.8.2 when planned. Only
+the CLI target depends on it. The CLI does not hand-roll argument parsing. Extract reusable
 access preparation from the editor path instead of invoking `openEditor` or requiring an editor.
 Provide a per-platform composition for tool discovery, private files, process identity and
 terminal handling. The existing private helper protocol is not a public CLI, and on macOS has
@@ -215,7 +219,15 @@ is active. Owned transports follow the editor proxy's existing currency check: a
 refused as soon as the owner is no longer live, and an existing one is polled every 250 ms, asked
 to stop, and forced after a five-second grace period
 (`SSMConnectKit/Sources/SSMConnectWorkflow/EditorProxy.swift:105-135`). On a responsive host, access
-therefore ends within six seconds of owner death. On normal exit, cancellation or startup failure it closes owned processes and removes
+therefore ends within six seconds of owner death. This bound covers transports the CLI owns. EC2
+Instance Connect keeps a pushed public key usable for 60 seconds
+([SendSSHPublicKey](https://docs.aws.amazon.com/ec2-instance-connect/latest/APIReference/API_SendSSHPublicKey.html)),
+and a force-killed owner cannot run the key's own cleanup
+(`SSMConnectKit/Sources/SSMConnectWorkflow/SSHAccess.swift:45-46`). The private key stays in an
+owner-only per-invocation directory, so only the same OS user could reuse it within that window.
+Each run removes leftover key directories whose recorded owner process is no longer live.
+Not handled: reuse of a killed run's private key by the same OS user within EC2 Instance Connect's
+60-second window (R-3 F-02). On normal exit, cancellation or startup failure it closes owned processes and removes
 its own temporary material. An unexpected owner death must make the lease unusable; a later run
 may clean up only material it can prove is its own. SSH, plugin or AWS failures return nonzero
 and an actionable diagnostic. A remote command's failure is not reported as CLI success.
@@ -242,9 +254,10 @@ The CLI ships in its own artifacts through the existing release workflow and cha
 | Ubuntu 24.04 amd64 | `ssm-connect-cli-<version>-ubuntu24.04-amd64.deb` | `packaging/linux/build-packages.sh` | The `linux` job uploads it with a SHA-256 file. |
 
 Standalone CLI release artifacts for each supported platform must not require installing the GUI
-package or its Qt, WPF or desktop-session dependencies. Each package must locate a same-build plugin
-and proxy, include required runtime libraries and notices, and preserve the existing release's
-signing and integrity checks. Installation must not require the user to install a Swift toolchain.
+package or its Qt, WPF or desktop-session dependencies. Each package installs its own same-build plugin
+and proxy in a CLI-owned runtime location, such as `/usr/libexec/ssm-connect-cli` on Linux, and
+never replaces the app's runtime files (`packaging/linux/build-packages.sh:117-118`). It must
+include required runtime libraries and notices, and preserve the existing release's signing and integrity checks. Installation must not require the user to install a Swift toolchain.
 The CLI must operate without a display, editor, browser or desktop session.
 
 When the workstation is stopped, the CLI reports that state and exits without starting it.
@@ -256,8 +269,8 @@ When the workstation is stopped, the CLI reports that state and exits without st
 - [ ] AC-03: Expired SSO, ambiguous or invalid profiles, unavailable dependencies and denied AWS authorization produce actionable nonzero failures without an interactive browser, device authorization or credential disclosure, while a refreshable cached login is renewed silently.
 - [ ] AC-04: The connection uses the profile's account, selector and user through SSH over SSM, with a temporary key, per-instance host-key checking and no user, system or shared SSH connection configuration; a replaced instance is followed, and a changed host key for the same instance is refused.
 - [ ] AC-05: Concurrent CLI connections and an existing GUI/editor connection retain independent ownership, and ending one does not disrupt the others.
-- [ ] AC-06: Normal exit, cancellation, failure and owner death leave no usable CLI-owned access within six seconds of the owner ending on a responsive host, without deleting another session's state.
-- [ ] AC-07: Existing GUI and editor flows and settings remain usable across CLI installation, upgrade and rollback on each supported platform.
+- [ ] AC-06: Normal exit, cancellation, failure and owner death end CLI-owned transports within six seconds of the owner ending on a responsive host, and a later run removes a killed run's leftover key, without deleting another session's state.
+- [ ] AC-07: Existing GUI and editor flows and settings remain usable across CLI installation, upgrade and rollback on each supported platform, and the CLI never replaces the app's runtime files.
 - [ ] AC-08: Help and user documentation explain profile selection, shell and command invocation, authentication recovery, host-key and replacement behavior, the `--ascii` option, stopped-workstation refusal, the unknown outcome after a transport failure, and silent SSO refresh.
 - [ ] AC-09: CLI use follows the definitions of shell, command and profile in this document.
 - [ ] AC-10: Standalone release artifacts for every supported platform provide a usable CLI and its compatible dependencies without installing the GUI package or a Swift toolchain.
@@ -273,8 +286,8 @@ When the workstation is stopped, the CLI reports that state and exits without st
 | AC-03 | Per-platform tests use missing dependencies, expired SSO, denied authorization, duplicate names and malformed files; assert no AWS call for preflight failures, no browser launch, no `RegisterClient`, `StartDeviceAuthorization` or device-code `CreateToken` call, nonzero results and no seeded secrets in output or state. Cover a missing token, an expired token without refresh and a rejected refresh, and verify a refreshable token is renewed silently. Verify the app's real profile store is read without modifying its selection and the JSON profile listing has only the documented fields. |
 | AC-04 | With fake AWS and SSH services, verify account, selector, user and per-channel key authorization; refuse no or several running matches and a changed host key for the same instance, and follow a replaced instance with first-use trust for its own ID. Seed user and system SSH configuration with a `ControlMaster`/`ControlPath` and a live master for the same host alias; verify the CLI ignores them and each invocation authorizes its own channel. Repeat SSH-over-SSM on each supported platform against an authorized disposable workstation. |
 | AC-05 | Automated concurrent-session tests and an authorized integration scenario on each supported platform keep two CLI sessions and one existing GUI/editor session alive while each CLI session is stopped in turn. |
-| AC-06 | Tests inject cancellation and failures before and after each resource creation; verify owner checks, cleanup and another session's retained files and transport. On each supported platform, force-kill the real foreground CLI process during a shell and a command; verify SSH and plugin children end within six seconds, a new channel with its key or lease is refused, and another CLI session and the GUI/editor session stay usable. |
-| AC-07 | Native install, upgrade and rollback tests on each supported platform preserve seeded GUI settings and an unrelated lease; existing editor and GUI regression suites pass. |
+| AC-06 | Tests inject cancellation and failures before and after each resource creation; verify owner checks, cleanup and another session's retained files and transport. On each supported platform, force-kill the real foreground CLI process during a shell and a command; verify SSH and plugin children end within six seconds, a new channel through the dead owner's lease is refused, the next run removes the leftover key directory, and another CLI session and the GUI/editor session stay usable. |
+| AC-07 | Native install, upgrade and rollback tests on each supported platform keep a different GUI build installed, preserve seeded GUI settings and an unrelated lease, leave the app's runtime files byte-identical, and open a fresh editor channel after each operation; existing editor and GUI regression suites pass. |
 | AC-08 | Run the documented commands in clean headless environments on each supported platform, including authentication and host-key failure paths, and compare the help with the supported interface. |
 | AC-09 | Check help, documentation and tests use the glossary meanings and distinguish interactive shell from noninteractive command execution. |
 | AC-10 | Build the four artifacts in the Design table through the named release jobs; inspect contents and signatures or checksums as applicable; verify the rendered Homebrew formula and WinGet manifest reference the CLI artifacts with matching SHA-256 values; install on clean matching hosts and run the CLI without Swift or a GUI. |
