@@ -1,9 +1,13 @@
 ---
 status: draft
-status_description: "Revised after R-3; awaiting independent spec review."
+status_description: "Revised after R-4; awaiting independent spec review."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
+  - LICENSE
+  - Makefile
+  - SSMConnect/
+  - contracts/
   - linux/
   - windows/
   - SSMConnectKit/
@@ -35,8 +39,9 @@ process and packaging work. Where a choice has a precedent in the existing produ
 it. It ships through the same release channels as the app, in its own packages. It refreshes SSO
 silently the way the editor proxy does and never starts a browser or device login; an expired login
 needs an external sign-in. Like the app since replacement review was removed, it follows whichever
-single running instance the profile resolves to, with per-instance host-key trust. Access ends on owner
-death within the proxy's existing polling and grace bounds. A dispatched command is never replayed
+single running instance the profile resolves to, with per-instance host-key trust. On owner death, the
+CLI's own connections end within the proxy's existing polling and grace bounds; a pushed key stays
+authorized for up to 60 seconds, usable only by the same OS user. A dispatched command is never replayed
 automatically. A stopped workstation is not started. The CLI keeps OpenSSH's exit-status behavior,
 including the ambiguity of exit code 255.
 
@@ -214,12 +219,11 @@ Do not treat first use as proof of the remote host's identity.
 
 ### Lifetime and failures
 
-The foreground owner keeps the key and any lease valid only while its connection
-is active. Owned transports follow the editor proxy's existing currency check: a new channel is
+The foreground owner keeps any lease valid only while its connection is active. Owned transports follow the editor proxy's existing currency check: a new channel is
 refused as soon as the owner is no longer live, and an existing one is polled every 250 ms, asked
 to stop, and forced after a five-second grace period
-(`SSMConnectKit/Sources/SSMConnectWorkflow/EditorProxy.swift:105-135`). On a responsive host, access
-therefore ends within six seconds of owner death. This bound covers transports the CLI owns. EC2
+(`SSMConnectKit/Sources/SSMConnectWorkflow/EditorProxy.swift:105-135`). On a responsive host, owned
+transports therefore end within six seconds of owner death. This bound covers transports the CLI owns. EC2
 Instance Connect keeps a pushed public key usable for 60 seconds
 ([SendSSHPublicKey](https://docs.aws.amazon.com/ec2-instance-connect/latest/APIReference/API_SendSSHPublicKey.html)),
 and a force-killed owner cannot run the key's own cleanup
@@ -464,3 +468,5 @@ PROPOSAL: Add both sources with their supported claims.
 - [Remote VS Code specification](https://github.com/vhco-pro/ssm-connect/blob/cbd7afed5a45c9b836d08370ba6e8ae377b7ca4e/docs/specs/remote-vscode.spec.md): existing lease ownership, SSM transport and replacement boundaries.
 - [OpenSSH ssh(1)](https://man.openbsd.org/ssh.1#EXIT_STATUS): command execution and the 255 exit-status ambiguity.
 - [OpenSSH ssh_config(5)](https://man.openbsd.org/ssh_config.5#ControlMaster): connection sharing that the CLI disables.
+- [swift-argument-parser](https://github.com/apple/swift-argument-parser): the cross-platform Swift command parser the CLI uses, with subcommands, validation and help.
+- [EC2 Instance Connect SendSSHPublicKey](https://docs.aws.amazon.com/ec2-instance-connect/latest/APIReference/API_SendSSHPublicKey.html): a pushed public key stays usable for 60 seconds.
