@@ -120,7 +120,7 @@ public sealed class ProfileEditorWindow : Window
         var socks = Check("profileeditor-toggle-socks-proxy", "SOCKS proxy", Text("webForwards.socksPort").Length > 0, socksRow);
         socks.Click += (_, _) => { Set("webForwards.socksPort", socks.IsChecked == true ? 1080 : null); Build(); };
         if (Text("webForwards.socksPort").Length > 0) PortField(socksRow, "profileeditor-textfield-socks-port", "SOCKS port", "webForwards.socksPort");
-        var browsers = new[] { "automatic", "chrome", "zen" };
+        var browsers = new[] { "automatic", "chrome", "edge", "zen" };
         var browserRow = Row(web);
         var browserField = GroupField(browserRow, "Browser");
         var browser = Picker("profileeditor-picker-browser", browsers, Math.Max(0, Array.IndexOf(browsers, Text("webForwards.browser"))), browserField);

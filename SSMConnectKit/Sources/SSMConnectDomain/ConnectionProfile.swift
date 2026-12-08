@@ -175,6 +175,11 @@ package struct WebForwardsConfiguration: Equatable, Codable, Sendable {
     }
 }
 
+extension WebForwardsConfiguration {
+    /// The browser choice to resolve. An unset choice is Automatic, as every editor shows it.
+    package var resolvedBrowser: ManagedBrowserChoice { browser ?? .automatic }
+}
+
 extension WebForwardsConfiguration.LocalForward {
     package init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
