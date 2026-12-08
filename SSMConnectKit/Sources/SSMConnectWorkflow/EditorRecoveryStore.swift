@@ -134,18 +134,3 @@ package struct EditorRecoveryRequest: Codable, Sendable {
         try BrowserPrivateFiles.write(try JSONEncoder().encode(self), to: Self.url(for: leaseURL))
     }
 }
-
-package struct EditorReplacement: Equatable, Identifiable {
-    package let id = UUID()
-    package let profile: ConnectionProfile
-    package let previousInstanceID: String
-    package let instanceID: String
-    package let user: String
-
-    package init(profile: ConnectionProfile, previousInstanceID: String, instanceID: String, user: String) {
-        self.profile = profile
-        self.previousInstanceID = previousInstanceID
-        self.instanceID = instanceID
-        self.user = user
-    }
-}

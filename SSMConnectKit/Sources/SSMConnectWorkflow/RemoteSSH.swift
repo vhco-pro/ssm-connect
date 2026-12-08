@@ -3,7 +3,7 @@ import SSMConnectDomain
 
 package enum RemoteSSHError: LocalizedError {
     case invalidLease, unavailable, targetChanged, invalidFolder, configurationConflict
-    case invalidRecoveryState, replacementApprovalRequired, workstationNotReady, updated
+    case invalidRecoveryState, workstationNotReady, updated
     package var errorDescription: String? {
         switch self {
         case .invalidLease: "Remote access is off or its owned session expired. Open VS Code from SSM Connect again."
@@ -12,7 +12,6 @@ package enum RemoteSSHError: LocalizedError {
         case .invalidFolder: "Use an absolute remote folder path, or leave it blank to choose a folder in VS Code."
         case .configurationConflict: "The SSH setup changed independently. Nothing was overwritten; review the existing configuration."
         case .invalidRecoveryState: "Saved editor recovery state is invalid. Existing access was not replaced; review the profile and recovery settings."
-        case .replacementApprovalRequired: "A different workstation instance requires confirmation in SSM Connect before this workspace can reconnect."
         case .workstationNotReady: "The workstation is not ready. Recovery can wait without starting or replacing it."
         case .updated: "SSM Connect was updated; restart it."
         }

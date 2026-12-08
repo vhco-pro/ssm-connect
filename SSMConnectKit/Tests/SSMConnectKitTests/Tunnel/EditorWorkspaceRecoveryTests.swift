@@ -156,8 +156,8 @@ struct EditorWorkspaceRecoveryTests {
                                            propertyData: OSType(keyAELaunchedAsLogInItem)))
     }
 
-    @Test("REBUILD-01 and REBUILD-06: A replacement requires one review and fresh binding, not another Recent identity")
-    func replacementConfirmationPreservesAuthorityAndRotatesPhysicalGrant() async throws {
+    @Test("REBUILD-01 and REBUILD-06: A replaced workstation is followed without review, keeping the Recent identity")
+    func replacementIsFollowedAndRotatesPhysicalGrant() async throws {
         let fixture = try WorkspaceRecoveryFixture()
         defer { fixture.cleanup() }
         try await fixture.open()
@@ -165,52 +165,22 @@ struct EditorWorkspaceRecoveryTests {
         fixture.ec2.instance = .stub(id: "i-11111111111111111", state: .running)
         fixture.machine.reconnectExistingWorkspace()
         await fixture.machine.awaitOpening()
-        let candidate = try #require(fixture.machine.pendingReplacement)
-        #expect(candidate.previousInstanceID == original.instanceID)
-        #expect(try fixture.lease() == original)
-        #expect(fixture.recorder.values == ["key"])
-        fixture.machine.approveReplacement(candidate.id)
-        await fixture.machine.awaitOpening()
         let rebound = try fixture.lease()
-        #expect(fixture.machine.errorMessage == nil)
-        #expect(rebound.instanceID == candidate.instanceID && rebound.user == original.user)
+        #expect(fixture.machine.errorMessage == nil && fixture.machine.isActive)
+        #expect(rebound.instanceID == "i-11111111111111111" && rebound.user == original.user)
         #expect(rebound.profile.id == original.profile.id)
         #expect(rebound.generation != original.generation && rebound.keyPath != original.keyPath)
         #expect(fixture.launches == 1 && fixture.ec2.starts == 0)
-        #expect(fixture.machine.pendingReplacement == nil)
         let config = try String(contentsOf: fixture.root.appendingPathComponent("access/hosts/config"), encoding: .utf8)
-        #expect(config.contains("HostKeyAlias " + candidate.instanceID))
+        #expect(config.contains("HostKeyAlias i-11111111111111111"))
         #expect(config.contains("StrictHostKeyChecking accept-new"))
         #expect(!config.contains("StrictHostKeyChecking no"))
         fixture.restart()
         fixture.machine.onLaunch(explicit: true)
         await fixture.machine.awaitOpening()
-        #expect(fixture.machine.pendingReplacement == nil)
-        #expect(try fixture.lease().instanceID == candidate.instanceID)
+        #expect(fixture.machine.errorMessage == nil)
+        #expect(try fixture.lease().instanceID == "i-11111111111111111")
         #expect(fixture.launches == 1)
-    }
-
-    @Test("REBUILD-06: Approval is invalidated when the resolved replacement or profile changes",
-          arguments: [false, true])
-    func staleReplacementApprovalCannotAuthorizeAnotherTarget(changeProfile: Bool) async throws {
-        let fixture = try WorkspaceRecoveryFixture()
-        defer { fixture.cleanup() }
-        try await fixture.open()
-        let original = try fixture.lease()
-        fixture.ec2.instance = .stub(id: "i-11111111111111111", state: .running)
-        fixture.machine.reconnectExistingWorkspace()
-        await fixture.machine.awaitOpening()
-        let candidate = try #require(fixture.machine.pendingReplacement)
-        if changeProfile {
-            var changed = fixture.profile
-            changed.roleName = "OtherRole"
-            fixture.machine.apply(profile: changed)
-        } else { fixture.ec2.instance = .stub(id: "i-22222222222222222", state: .running) }
-        fixture.machine.approveReplacement(candidate.id)
-        await fixture.machine.awaitOpening()
-        #expect(try fixture.lease() == original)
-        #expect(fixture.recorder.values == ["key"])
-        if !changeProfile { #expect(fixture.machine.pendingReplacement?.instanceID == "i-22222222222222222") }
     }
 
     @Test("REBUILD-09: Missing/pending workstation recovery is cancellable and never starts EC2")
@@ -301,7 +271,7 @@ struct EditorWorkspaceRecoveryTests {
         #expect(fixture.machine.errorMessage == RemoteSSHError.invalidRecoveryState.localizedDescription)
     }
 
-    @Test("REBUILD-08: A lease-bound proxy request reaches owner review without modifying SSH configuration")
+    @Test("REBUILD-08: A lease-bound proxy request rebinds the workspace once, to the replacement")
     func proxyRequestCoalescesAndUsesTheOwnedContext() async throws {
         let fixture = try WorkspaceRecoveryFixture()
         defer { fixture.cleanup() }
@@ -313,8 +283,8 @@ struct EditorWorkspaceRecoveryTests {
         fixture.machine.processRecoveryRequests()
         fixture.machine.processRecoveryRequests()
         await fixture.machine.awaitOpening()
-        #expect(fixture.machine.pendingReplacement?.previousInstanceID == original.instanceID)
-        #expect(try fixture.lease() == original)
+        #expect(fixture.machine.errorMessage == nil)
+        #expect(try fixture.lease().instanceID == "i-11111111111111111")
         let count = fixture.authorizationCalls
         fixture.machine.processRecoveryRequests()
         await fixture.machine.awaitOpening()

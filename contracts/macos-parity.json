@@ -216,49 +216,6 @@
       "label": "Cancel Recovery"
     },
     {
-      "id": "menu-review-replacement",
-      "macos": {
-        "file": "MenuContentView.swift",
-        "control": "Button",
-        "title": "Review Replacement Workstation…"
-      },
-      "helper": {
-        "command": "approveReplacement"
-      },
-      "offered": "a replacement workstation waits for review",
-      "enabled": "always",
-      "confirmation": {
-        "title": "Reconnect the same workspace to a replacement?",
-        "message": "Profile: {editor.replacement.profile}\nAccount: {editor.replacement.account}, region: {editor.replacement.region}\nPrevious: {editor.replacement.previous}\nNew: {editor.replacement.instance}\nUser: {editor.replacement.user}\n\nConfirm only an expected replacement. Fresh access will be prepared for the same SSH authority without opening another editor window. Saved home/services readiness is an infrastructure prerequisite, not proven by this prompt."
-      },
-      "windows": "Tray menu: Review Replacement Workstation…",
-      "linux": "Tray menu: Review Replacement Workstation…",
-      "offered_when": "editor.replacement",
-      "enabled_when": "",
-      "label": "Review Replacement Workstation…"
-    },
-    {
-      "id": "menucontent-button-cancel-replacement-recovery",
-      "macos": {
-        "file": "MenuContentView.swift",
-        "control": "Button",
-        "title": "Cancel Replacement Recovery"
-      },
-      "helper": {
-        "cancel": {
-          "workflow": "editor",
-          "otherwise": "cancelEditorRecovery"
-        }
-      },
-      "offered": "a replacement workstation waits for review",
-      "enabled": "always",
-      "windows": "Tray menu: Cancel Replacement Recovery",
-      "linux": "Tray menu: Cancel Replacement Recovery",
-      "offered_when": "editor.replacement",
-      "enabled_when": "",
-      "label": "Cancel Replacement Recovery"
-    },
-    {
       "id": "menucontent-menu-vs-code-browser-routing",
       "macos": {
         "file": "MenuContentView.swift",
@@ -361,49 +318,6 @@
       "offered_when": "editor.setupInstalled",
       "enabled_when": "",
       "label": "Restore Editor Setup"
-    },
-    {
-      "id": "menu-review-forwarding-replacement",
-      "macos": {
-        "file": "MenuContentView.swift",
-        "control": "Button",
-        "title": "Review Forwarding Replacement…"
-      },
-      "helper": {
-        "command": "approveForwardingReplacement"
-      },
-      "offered": "a forwarding replacement waits for review",
-      "enabled": "always",
-      "confirmation": {
-        "title": "Reconnect native web forwards to a replacement?",
-        "message": "Previous: {web.replacement.previous}\nNew: {web.replacement.instance}\nUser: {web.replacement.user}\n\nConfirm only an expected replacement. Native browser/PAC settings stay unchanged. Saved home/services readiness is not certified; native forwarding retains its existing SSM-bound host-key policy, separate from editor host-key checking."
-      },
-      "windows": "Tray menu: Review Forwarding Replacement…",
-      "linux": "Tray menu: Review Forwarding Replacement…",
-      "offered_when": "web.replacement",
-      "enabled_when": "",
-      "label": "Review Forwarding Replacement…"
-    },
-    {
-      "id": "menucontent-button-cancel-forwarding-recovery",
-      "macos": {
-        "file": "MenuContentView.swift",
-        "control": "Button",
-        "title": "Cancel Forwarding Recovery"
-      },
-      "helper": {
-        "cancel": {
-          "workflow": "web",
-          "otherwise": "cancelForwardingRecovery"
-        }
-      },
-      "offered": "web forwards recovery is running or a forwarding replacement waits",
-      "enabled": "always",
-      "windows": "Tray menu: Cancel Forwarding Recovery",
-      "linux": "Tray menu: Cancel Forwarding Recovery",
-      "offered_when": "web.replacement",
-      "enabled_when": "",
-      "label": "Cancel Forwarding Recovery"
     },
     {
       "id": "menucontent-button-webforwards-state-on-webforwards-state-starting-tur",

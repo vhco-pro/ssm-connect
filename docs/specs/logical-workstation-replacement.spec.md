@@ -3,7 +3,8 @@
 - **Status:** client implementation shipped in macOS v0.7.0 through PR #31. On 2026-10-20,
   real replacement confirmation, original-window reconnection and native editor workflows
   passed. Current criterion dispositions are in section 9; broader infrastructure, routing
-  and isolation acceptance is not complete.
+  and isolation acceptance is not complete. On 2026-12-08 the owner removed the replacement
+  review: a replaced instance is now followed automatically (section 11).
 - **Baselines:** v0.6.0 and the PR #28 rolling-lease fix established the original gaps.
   Released v0.7.0 adds the reviewed client rebind and recovery workflow.
 - **Outcome:** after an authorized OS/root-image replacement, select the same VS Code Recent
@@ -609,3 +610,21 @@ Resource identifiers and identity-bearing CloudTrail payloads were kept out of t
 This closes REBUILD-01 for the observed replacement. It does not test wrong/missing-volume
 bootstrap refusal, UID collisions, application startup ordering or rollback; those remain the
 separate REBUILD-05/REBUILD-10/REBUILD-11 requirements.
+
+## 11. Owner Decision: Follow Replacements Without Review (2026-12-08)
+
+The owner controls the AWS accounts and decided that a replaced workstation needs no
+confirmation. When the profile's account, role, region, instance tag and SSH user still resolve
+to one running instance, the editor workflow and native web forwards follow it, even if its
+instance ID changed. This supersedes the review requirement in sections 3 and 7 and the review
+and approval parts of REBUILD-06.
+
+- Removed: the pending replacement state, Review Replacement Workstation, Review Forwarding
+  Replacement, their cancel controls, the `approveReplacement`, `approveForwardingReplacement`
+  and `cancelForwardingRecovery` helper commands and the `editor.replacement` and
+  `web.replacement` details. Turn Off Web Forwards still cancels forwarding recovery.
+- Kept: a changed profile (account, role, regions, tag or SSH user) is still refused, recovery
+  still never starts a stopped instance, and per-instance host-key trust
+  (`HostKeyAlias <instance-id>`, `StrictHostKeyChecking accept-new`) is unchanged. The proxy and
+  same-owner renewal still refuse a lease for an instance that no longer resolves. The proxy's
+  recovery request now rebinds the original workspace to the replacement without a prompt.

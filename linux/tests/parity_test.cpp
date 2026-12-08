@@ -110,8 +110,8 @@ QList<QPair<QString, QVariantMap>> states() {
     const QVariantMap base{
         {"profiles", "2"}, {"authorization.status", "ready"}, {"desktop.state", "disconnected"}, {"desktop.maskedPassword", ""},
         {"editor.enabled", "true"}, {"editor.active", "false"}, {"editor.state", "idle"}, {"editor.setupInstalled", "true"},
-        {"editor.replacement", ""}, {"web.enabled", "true"}, {"web.state", "Off"}, {"web.socks", "true"}, {"web.pac", "false"},
-        {"web.browserMode", "separate"}, {"web.openingBrowser", "false"}, {"web.pendingChanges", "false"}, {"web.replacement", ""},
+        {"web.enabled", "true"}, {"web.state", "Off"}, {"web.socks", "true"}, {"web.pac", "false"},
+        {"web.browserMode", "separate"}, {"web.openingBrowser", "false"}, {"web.pendingChanges", "false"},
         {"selected", "true"}, {"selected.attached", "true"}, {"selected.pending", "false"}, {"item.active", "false"},
         {"item.openPath", "/"}, {"item.attached", "true"}, {"item.browserMode", "existing"}};
     QVariantMap connecting = base;
@@ -124,7 +124,7 @@ QList<QPair<QString, QVariantMap>> states() {
         connected.insert(k, v);
     QVariantMap recovering = connected;
     for (auto [k, v] : std::initializer_list<std::pair<const char *, const char *>>{
-             {"editor.state", "recovering"}, {"editor.replacement", R"({"id":"r1"})"}, {"web.replacement", R"({"id":"w1"})"},
+             {"editor.state", "recovering"},
              {"web.pendingChanges", "true"}, {"authorization.status", "unavailable"}, {"profiles", "0"}})
         recovering.insert(k, v);
     return {{"disconnected", base}, {"connecting", connecting}, {"connected", connected}, {"recovering", recovering}};
@@ -282,14 +282,14 @@ private slots:
             return resultDone();
         });
         rig.helper->confirmsCancel = false;
-        QVariantMap state = states()[3].second; // a replacement waits for review
+        QVariantMap state = states()[3].second; // editor recovery is running
         rig.details(state);
         HelperCommand *open = rig.controller->runCommand("openEditor");
         QVERIFY(open && !open->isFinished());
         QString openID;
         for (const auto &frame : rig.helper->receivedFrames)
             if (frame.value("type") == "command" && frame.value("name") == "openEditor") openID = frame.value("id").toString();
-        rig.controller->trigger("menucontent-button-cancel-replacement-recovery", {}, state);
+        rig.controller->trigger("menucontent-button-cancel-recovery", {}, state);
         QTRY_VERIFY(!rig.helper->receivedFrames.empty() && rig.helper->receivedFrames.back().value("type") == "cancel");
         // The helper had already finished Open VS Code: its result arrives as completed.
         rig.helper->deliver({{"type", "result"}, {"id", openID}, {"outcome", "completed"}, {"value", QJsonObject{}}});

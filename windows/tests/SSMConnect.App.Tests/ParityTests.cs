@@ -83,8 +83,8 @@ public sealed class ParityTests
         {
             ["profiles"] = "2", ["authorization.status"] = "ready", ["desktop.state"] = "disconnected", ["desktop.maskedPassword"] = "",
             ["editor.enabled"] = "true", ["editor.active"] = "false", ["editor.state"] = "idle", ["editor.setupInstalled"] = "true",
-            ["editor.replacement"] = "", ["web.enabled"] = "true", ["web.state"] = "Off", ["web.socks"] = "true", ["web.pac"] = "false",
-            ["web.browserMode"] = "separate", ["web.openingBrowser"] = "false", ["web.pendingChanges"] = "false", ["web.replacement"] = "",
+            ["web.enabled"] = "true", ["web.state"] = "Off", ["web.socks"] = "true", ["web.pac"] = "false",
+            ["web.browserMode"] = "separate", ["web.openingBrowser"] = "false", ["web.pendingChanges"] = "false",
             ["selected"] = "true", ["selected.attached"] = "true", ["selected.pending"] = "false", ["item.active"] = "false",
             ["item.openPath"] = "/", ["item.attached"] = "true", ["item.browserMode"] = "existing",
         };
@@ -96,7 +96,7 @@ public sealed class ParityTests
         };
         var recovering = new Dictionary<string, string>(connected)
         {
-            ["editor.state"] = "recovering", ["editor.replacement"] = """{"id":"r1"}""", ["web.replacement"] = """{"id":"w1"}""",
+            ["editor.state"] = "recovering",
             ["web.pendingChanges"] = "true", ["authorization.status"] = "unavailable", ["profiles"] = "0",
         };
         return [("disconnected", baseline), ("connecting", connecting), ("connected", connected), ("recovering", recovering)];
@@ -298,7 +298,7 @@ public sealed class ParityTests
             lock (rig.Helper.Received) frames = rig.Helper.Received.Skip(start).ToList();
             Assert.Single(frames, f => (string?)f["type"] == "cancel");
             await Task.Delay(50);
-            if (entry.Otherwise is "cancelEditorRecovery" or "cancelForwardingRecovery" or "disconnect")
+            if (entry.Otherwise is "cancelEditorRecovery" or "disconnect")
                 Assert.DoesNotContain(entry.Otherwise, rig.CommandsAfter(start));
         }
     });
@@ -308,13 +308,13 @@ public sealed class ParityTests
     {
         var rig = await Rig.StartAsync(name => name == "openEditor" ? null : Done(name));
         rig.Helper.ConfirmsCancel = false;
-        var state = States()[3].Values; // a replacement waits for review
+        var state = States()[3].Values; // editor recovery is running
         await rig.DetailsAsync(state);
         var open = rig.Controller.RunCommandAsync("openEditor");
         await Eventually(() => rig.CommandsAfter(0).Contains("openEditor"));
         string openID;
         lock (rig.Helper.Received) openID = (string)rig.Helper.Received.Last(f => (string?)f["name"] == "openEditor")["id"]!;
-        _ = rig.Controller.TriggerAsync("menucontent-button-cancel-replacement-recovery", null, state);
+        _ = rig.Controller.TriggerAsync("menucontent-button-cancel-recovery", null, state);
         await Eventually(() => { lock (rig.Helper.Received) return rig.Helper.Received.Any(f => (string?)f["type"] == "cancel"); });
         // The helper had already finished Open VS Code: its result arrives as completed.
         rig.Helper.Respond(openID, "completed");

@@ -92,8 +92,8 @@ struct ParityCommandTests {
         #expect(copy.id != HelperCommandTests.configured().id && copy.name == "Workstation Copy")
     }
 
-    @Test("With no command running, cancelEditorRecovery clears a replacement waiting for review and leaves the desktop connected")
-    func cancelPendingReplacement() async throws {
+    @Test("Open VS Code follows a replaced workstation without review and leaves the desktop connected")
+    func openEditorFollowsAReplacement() async throws {
         let f = try await HelperCommandTests.fixture()
         try await HelperCommandTests.save(f, HelperCommandTests.configured(webForwards: true, editor: true))
         await HelperCommandTests.run(f, "c", "connect")
@@ -102,10 +102,12 @@ struct ParityCommandTests {
         #expect(Self.outcome(f, "e1") == "completed")
         f.ec2.resolveResult = .success(EC2Instance(id: "i-0fedcba9876543210", state: .running, privateIpAddress: "10.0.0.2"))
         await HelperCommandTests.run(f, "e2", "openEditor")
-        #expect(f.runtime.editor.pendingReplacement != nil)
-        await HelperCommandTests.run(f, "x", "cancelEditorRecovery")
-        #expect(Self.outcome(f, "x") == "completed")
-        #expect(f.runtime.editor.pendingReplacement == nil && !f.runtime.editor.isRecovering)
+        #expect(Self.outcome(f, "e2") == "completed")
+        let lease = f.root.appendingPathComponent("access")
+            .appendingPathComponent(HelperCommandTests.configured().id.uuidString).appendingPathComponent("lease.json")
+        let rebound = try JSONDecoder().decode(RemoteSSHLease.self, from: Data(contentsOf: lease))
+        #expect(rebound.instanceID == "i-0fedcba9876543210")
+        #expect(f.runtime.editor.isActive && f.runtime.details()["editor.state"] == "active")
         #expect(f.runtime.connection.state == .connected)
     }
 
@@ -122,19 +124,6 @@ struct ParityCommandTests {
         await HelperCommandTests.run(f, "x", "cancelEditorRecovery")
         #expect(Self.outcome(f, "x") == "completed")
         #expect(!f.runtime.editor.isRecovering)
-    }
-
-    @Test("With no command running, cancelForwardingRecovery stops web forwards and leaves the desktop connected")
-    func cancelForwarding() async throws {
-        let f = try await HelperCommandTests.fixture()
-        try await HelperCommandTests.save(f, HelperCommandTests.configured(webForwards: true))
-        await HelperCommandTests.run(f, "c", "connect")
-        await HelperCommandTests.run(f, "w", "startWebForwards")
-        #expect(Self.outcome(f, "w") == "completed")
-        await HelperCommandTests.run(f, "x", "cancelForwardingRecovery")
-        #expect(Self.outcome(f, "x") == "completed")
-        #expect(f.runtime.web.state == .off && f.runtime.web.pendingReplacement == nil)
-        #expect(f.runtime.connection.state == .connected)
     }
 
     @Test("Until Zen arrives on Windows and Linux, Apply Browser Setup and Restore Browser Settings refuse naming the browser and change nothing")
