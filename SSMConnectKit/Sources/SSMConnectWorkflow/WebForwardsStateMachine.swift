@@ -13,7 +13,6 @@ public final class WebForwardsStateMachine {
     package private(set) var pendingProfile: ConnectionProfile?
     package private(set) var browserErrorMessage: String?
     package private(set) var isOpeningBrowser = false
-    package private(set) var pendingReplacement: EditorReplacement?
     package private(set) var recoveryMessage: String?
     private var settings: AppSettings
     private let auth: AuthProviding
@@ -36,7 +35,6 @@ public final class WebForwardsStateMachine {
     private var key: SSHKeyMaterial?
     private var browserTask: Task<Void, Never>?
     private var boundTarget: (instanceID: String, user: String)?
-    private var approvedInstanceID: String?
 
     package init(platform: WorkflowPlatform, profile: ConnectionProfile, settings: AppSettings = .default, log: ConnectionLog,
          auth: AuthProviding, ec2: EC2Providing, ssm: SSMProviding, instanceConnect: InstanceConnectProviding,
@@ -87,8 +85,6 @@ public final class WebForwardsStateMachine {
         if self.profile != profile { pacURL = nil }
         if !self.profile.hasSameWorkstation(as: profile) {
             boundTarget = nil
-            approvedInstanceID = nil
-            pendingReplacement = nil
         }
         self.profile = profile
         pendingProfile = nil
@@ -134,7 +130,6 @@ public final class WebForwardsStateMachine {
 
     package func connect() {
         guard task == nil else { return }
-        approvedInstanceID = nil
         begin(recovering: false)
     }
 
@@ -142,7 +137,6 @@ public final class WebForwardsStateMachine {
         guard task == nil, profile.webForwards?.enabled == true else { return }
         errorMessage = nil
         recoveryMessage = nil
-        pendingReplacement = nil
         state = .starting
         task = Task {
             await self.run(initialRecovery: recovering)
@@ -155,19 +149,7 @@ public final class WebForwardsStateMachine {
         task?.cancel()
         state = .off
         errorMessage = nil
-        pendingReplacement = nil
-        approvedInstanceID = nil
         recoveryMessage = nil
-    }
-
-    package func approveReplacement(_ id: UUID) {
-        guard task == nil, let candidate = pendingReplacement, candidate.id == id,
-              candidate.profile.hasSameWorkstation(as: profile) else {
-            errorMessage = RemoteSSHError.targetChanged.localizedDescription
-            return
-        }
-        approvedInstanceID = candidate.instanceID
-        begin(recovering: true)
     }
 
     package func awaitStopped() async { await task?.value }
@@ -220,7 +202,6 @@ public final class WebForwardsStateMachine {
                 attempt = 0
                 readinessWait = false
                 recoveryMessage = nil
-                approvedInstanceID = nil
                 log.log(.tunnel, "Web forwards connected.")
                 guard let handle else { throw WebForwardsError.sshNotReady }
                 var drops = handle.onDisconnect.makeAsyncIterator()
@@ -283,10 +264,9 @@ public final class WebForwardsStateMachine {
                                              region: profile.resourceRegion, credentials: credentials)
             }
         }
-        if let boundTarget, instance.id != boundTarget.instanceID, approvedInstanceID != instance.id {
-            pendingReplacement = EditorReplacement(profile: profile, previousInstanceID: boundTarget.instanceID,
-                                                   instanceID: instance.id, user: boundTarget.user)
-            throw RemoteSSHError.replacementApprovalRequired
+        if let boundTarget, instance.id != boundTarget.instanceID {
+            // The profile's tag now resolves to another instance: forwarding follows it.
+            log.log(.tunnel, "The workstation was replaced: following \(instance.id), which replaces \(boundTarget.instanceID).")
         }
         guard !instance.state.isTerminal else { throw EC2Error.instanceTerminated(instanceId: instance.id) }
         if instance.state != .running {

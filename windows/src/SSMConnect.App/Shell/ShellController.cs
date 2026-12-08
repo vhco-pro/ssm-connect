@@ -136,15 +136,14 @@ public sealed class ShellController
     static readonly Dictionary<string, string> Workflows = new()
     {
         ["connect"] = "desktop", ["reconnect"] = "desktop", ["disconnect"] = "desktop", ["stopWorkstation"] = "desktop",
-        ["openEditor"] = "editor", ["reconnectWorkspace"] = "editor", ["renewEditorAccess"] = "editor", ["approveReplacement"] = "editor",
+        ["openEditor"] = "editor", ["reconnectWorkspace"] = "editor", ["renewEditorAccess"] = "editor",
         ["cancelEditorRecovery"] = "editor", ["stopRemoteAccess"] = "editor", ["restoreEditorSetup"] = "editor", ["installEditorSetup"] = "editor",
-        ["startWebForwards"] = "web", ["stopWebForwards"] = "web", ["approveForwardingReplacement"] = "web", ["applyWebChanges"] = "web",
-        ["cancelForwardingRecovery"] = "web",
+        ["startWebForwards"] = "web", ["stopWebForwards"] = "web", ["applyWebChanges"] = "web",
     };
 
     // A cancel control whose no-command form is itself the cancellation; Stop Remote Access and
     // Restore Editor Setup instead run as their own command once the cancelled one has ended.
-    static bool CancelsOnly(string otherwise) => otherwise is "cancelEditorRecovery" or "cancelForwardingRecovery" or "disconnect";
+    static bool CancelsOnly(string otherwise) => otherwise is "cancelEditorRecovery" or "disconnect";
 
     readonly Dictionary<string, (Task<HelperResult> Task, CancellationTokenSource Cancel)> running = [];
 
@@ -209,7 +208,7 @@ public sealed class ShellController
         (profiles.OfType<JsonObject>().FirstOrDefault(p => (string?)p["id"] == activeProfileId) ?? profiles.OfType<JsonObject>().FirstOrDefault())
             ?.DeepClone().AsObject() ?? [];
 
-    /// <summary>Fills <c>{key}</c> placeholders with values; <c>{editor.replacement.user}</c> reads a field of the JSON a value holds.</summary>
+    /// <summary>Fills <c>{key}</c> placeholders with values; <c>{key.field}</c> reads a field of the JSON a value holds.</summary>
     static string Format(string text, IReadOnlyDictionary<string, string> values) =>
         System.Text.RegularExpressions.Regex.Replace(text, @"\{([a-zA-Z.]+)\}", match =>
         {

@@ -149,8 +149,8 @@ package struct EditorProxy {
         if let change = error as? InstallationChange { return change.localizedDescription + "\n" }
         guard let error = error as? RemoteSSHError else { return failureMessage }
         switch error {
-        case .targetChanged, .replacementApprovalRequired:
-            return "SSM Connect refused a changed or unavailable workstation. For an expected replacement, choose Review Replacement Workstation in the app, verify the instance and user, then Continue and retry the existing VS Code window. Do not approve an unexpected target; no new editor window is required.\n"
+        case .targetChanged:
+            return "SSM Connect found the workstation replaced or not running and is reconnecting this workspace to the current one. Retry the existing VS Code window in a moment; no new editor window is required.\n"
         case .updated:
             return "SSM Connect was updated; restart it.\n"
         case .invalidLease:

@@ -192,7 +192,6 @@ package struct HelperServices {
                 try await self.editorWork(events) { self.editor.reconnectExistingWorkspace() }
             },
             "renewEditorAccess": spec("editor") { _, events in try await self.editorWork(events) { self.editor.renewAccess() } },
-            "approveReplacement": spec("editor") { arguments, events in try await self.approveReplacement(arguments, events) },
             "cancelEditorRecovery": spec("editor") { _, events in
                 self.editor.cancelRecovery()
                 events.emit(workflow: "editor", name: "state", fields: ["state": self.editorState])
@@ -230,12 +229,6 @@ package struct HelperServices {
                 try await self.startWebForwards(events)
             },
             "stopWebForwards": spec("web") { _, events in try await self.stopWebForwards(events) },
-            "approveForwardingReplacement": spec("web") { arguments, events in try await self.approveForwardingReplacement(arguments, events) },
-            "cancelForwardingRecovery": spec("web") { _, events in
-                self.web.stop()
-                events.emit(workflow: "web", name: "state", fields: ["state": self.web.state.rawValue])
-                return ["state": self.web.state.rawValue]
-            },
             "applyWebChanges": spec("web") { _, events in try await self.applyWebChanges(events) },
             "openForward": spec("browser") { arguments, _ in try self.openForward(arguments) },
             "copyPACURL": spec("browser") { _, _ in try self.copyPACURL() },
@@ -382,7 +375,6 @@ package struct HelperServices {
         if editor.isRenewingLease { return "renewing" }
         if editor.isRecovering { return "recovering" }
         if editor.isOpening { return "opening" }
-        if editor.pendingReplacement != nil { return "replacementPending" }
         return editor.isActive ? "active" : "idle"
     }
 
@@ -399,29 +391,10 @@ package struct HelperServices {
         }
     }
 
-    /// Review Replacement Workstation: approves the replacement waiting for review (the one the
-    /// shell showed, when it names one).
-    private func approveReplacement(_ arguments: [String: String], _ events: EventSink) async throws -> [String: String] {
-        guard let pending = editor.pendingReplacement else {
-            throw HelperError(code: "noReplacement", message: "No replacement workstation is waiting for review.")
-        }
-        if let id = arguments["id"], id != pending.id.uuidString {
-            throw HelperError(code: "replacementChanged", message: "The replacement waiting for review changed. Review it again.")
-        }
-        return try await editorWork(events) { self.editor.approveReplacement(pending.id) }
-    }
-
     /// Everything the shells show and use to offer and enable controls, as macOS's menu reads it
     /// from the workflows: one flat map, sent as a `details` event whenever it changes.
     package func details() -> [String: String] {
         func json<T: Encodable>(_ value: T) -> String { (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
-        let replacement = editor.pendingReplacement.map {
-            ["id": $0.id.uuidString, "previous": $0.previousInstanceID, "instance": $0.instanceID, "user": $0.user,
-             "profile": $0.profile.name, "account": $0.profile.accountId, "region": $0.profile.resourceRegion]
-        }
-        let webReplacement = web.pendingReplacement.map {
-            ["id": $0.id.uuidString, "previous": $0.previousInstanceID, "instance": $0.instanceID, "user": $0.user]
-        }
         let forwards = (web.profile.webForwards?.localForwards ?? []).map {
             ["name": $0.name, "localPort": String($0.localPort), "openPath": $0.openPath ?? ""]
         }
@@ -441,7 +414,6 @@ package struct HelperServices {
             "editor.leaseMessage": editor.leaseMessage ?? "",
             "editor.recoveryMessage": editor.recoveryMessage ?? "",
             "editor.error": editor.errorMessage ?? "",
-            "editor.replacement": replacement.map(json) ?? "",
             "web.enabled": String(web.profile.webForwards?.enabled == true),
             "web.state": web.state.rawValue,
             "web.socks": String(web.profile.webForwards?.socksPort != nil),
@@ -451,7 +423,6 @@ package struct HelperServices {
             "web.pendingChanges": String(web.pendingProfile != nil),
             "web.recoveryMessage": web.recoveryMessage ?? "",
             "web.error": web.errorMessage ?? "",
-            "web.replacement": webReplacement.map(json) ?? "",
             "web.forwards": json(forwards),
         ]
     }
@@ -480,17 +451,6 @@ package struct HelperServices {
     }
 
     // MARK: Web forwards, browser and log actions the macOS menu offers (AC-29)
-
-    private func approveForwardingReplacement(_ arguments: [String: String], _ events: EventSink) async throws -> [String: String] {
-        guard let pending = web.pendingReplacement else {
-            throw HelperError(code: "noReplacement", message: "No forwarding replacement is waiting for review.")
-        }
-        if let id = arguments["id"], id != pending.id.uuidString {
-            throw HelperError(code: "replacementChanged", message: "The replacement waiting for review changed. Review it again.")
-        }
-        web.approveReplacement(pending.id)
-        return try await followWeb(events)
-    }
 
     /// Apply Changes: reconnects web forwards with the saved settings, as macOS does.
     private func applyWebChanges(_ events: EventSink) async throws -> [String: String] {

@@ -5,13 +5,12 @@ import Testing
 @testable import SSMConnectKit
 
 @Suite("Remote SSH bridge") struct RemoteSSHBridgeTests {
-    @Test("AC-R6: A replacement refusal names the review, confirmation and existing-window retry actions")
+    @Test("AC-R6: A replaced-workstation refusal says the workspace is being reconnected and asks for a retry")
     func replacementRefusalExplainsNativeRecovery() {
         let message = RemoteSSHProxyRuntime.failureMessage(for: RemoteSSHError.targetChanged)
-        #expect(message.contains("Review Replacement Workstation"))
-        #expect(message.contains("Continue"))
-        #expect(message.contains("retry the existing VS Code window"))
-        #expect(message.contains("expected replacement"))
+        #expect(message.contains("reconnecting this workspace"))
+        #expect(!message.contains("Review Replacement Workstation"))
+        #expect(message.contains("Retry the existing VS Code window"))
         #expect(message.hasSuffix("\n"))
     }
 

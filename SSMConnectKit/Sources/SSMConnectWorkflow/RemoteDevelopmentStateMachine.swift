@@ -10,7 +10,6 @@ import Observation
     package private(set) var leaseMessage: String?
     package private(set) var isRenewingLease = false
     package private(set) var recoveryMessage: String?
-    package private(set) var pendingReplacement: EditorReplacement?
     package private(set) var isRecovering = false
     private let platform: WorkflowPlatform
     private let auth: AuthProviding
@@ -100,7 +99,6 @@ import Observation
         cancelContinuation()
         recoveryMonitor?.cancel()
         recoveryMonitor = nil
-        pendingReplacement = nil
         recoveryMessage = nil
         recoverySuspended = !sameWorkstation
         self.profile = profile
@@ -147,32 +145,21 @@ import Observation
         } catch { errorMessage = error.localizedDescription }
     }
 
-    package func approveReplacement(_ id: UUID) {
-        guard let candidate = pendingReplacement, candidate.id == id,
-              candidate.profile.hasSameWorkstation(as: profile) else {
-            errorMessage = RemoteSSHError.targetChanged.localizedDescription
-            return
-        }
-        beginPreparation(recovering: true, approvedInstanceID: candidate.instanceID)
-    }
-
     package func cancelRecovery() {
         recoverySuspended = true
         preparationGeneration += 1
         task?.cancel()
         task = nil
-        pendingReplacement = nil
         isOpening = false
         isRecovering = false
         recoveryMessage = "Editor recovery cancelled. Use Reconnect Existing Workspace to retry."
     }
 
-    private func beginPreparation(recovering: Bool, approvedInstanceID: String? = nil) {
+    private func beginPreparation(recovering: Bool) {
         guard task == nil else { return }
         recoverySuspended = false
         cancelContinuation()
         leaseMessage = nil
-        pendingReplacement = nil
         recoveryMessage = recovering ? "Restoring access for the original workspace; no editor window will be opened." : nil
         isOpening = true
         isRecovering = recovering
@@ -196,7 +183,7 @@ import Observation
             do {
                 if recovering {
                     try await withStageTimeout("Existing workspace recovery", self.recoveryBudget) {
-                        try await self.prepareAndLaunch(recovering: true, approvedInstanceID: approvedInstanceID)
+                        try await self.prepareAndLaunch(recovering: true)
                     }
                 } else {
                     try await self.prepareAndLaunch(recovering: false)
@@ -252,12 +239,11 @@ import Observation
         recoverySuspended = true
         recoveryMonitor?.cancel()
         recoveryMonitor = nil
-        pendingReplacement = nil
         cancelContinuation()
         for id in Array(leases.keys) { stop(profileID: id, removingKeyNow: removingKeysNow) }
     }
 
-    private func prepareAndLaunch(recovering: Bool, approvedInstanceID: String? = nil) async throws {
+    private func prepareAndLaunch(recovering: Bool) async throws {
         let profile = profile
         // Capability preflight (AC-25): before sign-in, the editor CLI or any lease write. A
         // missing VS Code keeps the existing message below.
@@ -279,7 +265,7 @@ import Observation
         let credentials = try await (recovering ? auth.refreshIfNeeded(profile: profile) : auth.authenticate(profile: profile))
         try Task.checkCancellation()
         let instance = try await readyInstance(profile: profile, credentials: credentials, intent: intent,
-                                             recovering: recovering, approvedInstanceID: approvedInstanceID)
+                                             recovering: recovering)
         try Task.checkCancellation()
         let configuredUser = configuredUser(profile)
         let user = try await auth.authorized(profile: profile, credentials: credentials) { credentials in
@@ -292,7 +278,8 @@ import Observation
         if leases[profile.id] != nil {
             let lease = try readOwnedLease(allowExpired: true)
             if lease.instanceID != instance.id {
-                guard approvedInstanceID == instance.id, lease.user == user else { throw RemoteSSHError.targetChanged }
+                // The profile's tag now resolves to another instance: the workspace follows it.
+                guard lease.user == user else { throw RemoteSSHError.targetChanged }
                 stop(profileID: profile.id)
             } else if try !lease.canReuse(profile: profile, instanceID: instance.id, user: user, now: now()) {
                 stop(profileID: profile.id)
@@ -366,7 +353,7 @@ import Observation
     }
 
     private func readyInstance(profile: ConnectionProfile, credentials: AWSCredentials, intent: EditorRecoveryIntent?,
-                               recovering: Bool, approvedInstanceID: String?) async throws -> EC2Instance {
+                               recovering: Bool) async throws -> EC2Instance {
         while true {
             try Task.checkCancellation()
             do {
@@ -375,11 +362,8 @@ import Observation
                                                  region: profile.resourceRegion, credentials: credentials)
                 }
                 try Task.checkCancellation()
-                if let intent, instance.id != intent.instanceID, approvedInstanceID != instance.id {
-                    pendingReplacement = EditorReplacement(profile: profile, previousInstanceID: intent.instanceID,
-                                                           instanceID: instance.id, user: intent.user)
-                    recoveryMessage = "Review the new physical instance before the original workspace can reconnect."
-                    throw RemoteSSHError.replacementApprovalRequired
+                if let intent, instance.id != intent.instanceID {
+                    recoveryMessage = "The workstation was replaced: following \(instance.id), which replaces \(intent.instanceID)."
                 }
                 guard !instance.state.isTerminal else { throw EC2Error.instanceTerminated(instanceId: instance.id) }
                 if instance.state != .running {
@@ -410,7 +394,7 @@ import Observation
     }
 
     package func processRecoveryRequests() {
-        guard !recoverySuspended, task == nil, !isRenewingLease, pendingReplacement == nil,
+        guard !recoverySuspended, task == nil, !isRenewingLease,
               let url = leases[profile.id], let granted = grantedLeases[profile.id] else { return }
         do {
             guard let request = try EditorRecoveryRequest.read(from: EditorRecoveryRequest.url(for: url), files: platform.ownerOnlyFiles),

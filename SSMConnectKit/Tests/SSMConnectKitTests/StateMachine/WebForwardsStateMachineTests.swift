@@ -292,9 +292,8 @@ struct WebForwardsStateMachineTests {
         await web.awaitStopped()
     }
 
-    @Test("REBUILD-06: Native forwarding asks before a replacement and refuses a different approved candidate",
-          arguments: [false, true])
-    func forwardingReplacementMustBeReviewed(changeAgain: Bool) async throws {
+    @Test("REBUILD-06: Native forwarding follows a replaced workstation with a fresh key, keeping its PAC")
+    func forwardingFollowsAReplacement() async throws {
         let recorder = WebEventRecorder()
         let ec2 = LeaseEC2()
         let tunnel = FakeSSHTunnel(recorder)
@@ -306,21 +305,9 @@ struct WebForwardsStateMachineTests {
         let originalPAC = web.pacURL
         ec2.instance = .stub(id: "i-11111111111111111", state: .running)
         tunnel.handles[0].simulateDrop()
-        try await wait { web.pendingReplacement != nil && web.state == .error }
-        await web.awaitStopped()
-        let candidate = try #require(web.pendingReplacement)
-        #expect(connector.publicKeys.count == 1)
-        if changeAgain { ec2.instance = .stub(id: "i-22222222222222222", state: .running) }
-        web.approveReplacement(candidate.id)
-        try await wait { web.state == .on || web.state == .error }
-        if changeAgain {
-            #expect(web.pendingReplacement?.instanceID == "i-22222222222222222")
-            #expect(connector.publicKeys.count == 1)
-        } else {
-            #expect(web.state == .on && tunnel.handles.count == 2)
-            #expect(connector.publicKeys.count == 2 && tunnel.keyPaths[0] != tunnel.keyPaths[1])
-            #expect(web.pacURL == originalPAC && web.pendingReplacement == nil)
-        }
+        try await wait { tunnel.handles.count == 2 && web.state == .on }
+        #expect(connector.publicKeys.count == 2 && tunnel.keyPaths[0] != tunnel.keyPaths[1])
+        #expect(web.pacURL == originalPAC && web.errorMessage == nil)
         #expect(ec2.starts == 0)
         web.stop()
         await web.awaitStopped()

@@ -229,17 +229,16 @@ bool clause(const QString &text, const QVariantMap &values) {
 QString workflowOf(const QString &command) {
     static const QMap<QString, QString> map{
         {"connect", "desktop"}, {"reconnect", "desktop"}, {"disconnect", "desktop"}, {"stopWorkstation", "desktop"},
-        {"openEditor", "editor"}, {"reconnectWorkspace", "editor"}, {"renewEditorAccess", "editor"}, {"approveReplacement", "editor"},
+        {"openEditor", "editor"}, {"reconnectWorkspace", "editor"}, {"renewEditorAccess", "editor"},
         {"cancelEditorRecovery", "editor"}, {"stopRemoteAccess", "editor"}, {"restoreEditorSetup", "editor"}, {"installEditorSetup", "editor"},
-        {"startWebForwards", "web"}, {"stopWebForwards", "web"}, {"approveForwardingReplacement", "web"}, {"applyWebChanges", "web"},
-        {"cancelForwardingRecovery", "web"}};
+        {"startWebForwards", "web"}, {"stopWebForwards", "web"}, {"applyWebChanges", "web"}};
     return map.value(command);
 }
 
 // A cancel control whose no-command form is itself the cancellation; Stop Remote Access and
 // Restore Editor Setup instead run as their own command once the cancelled one has ended.
 bool cancelsOnly(const QString &otherwise) {
-    return otherwise == "cancelEditorRecovery" || otherwise == "cancelForwardingRecovery" || otherwise == "disconnect";
+    return otherwise == "cancelEditorRecovery" || otherwise == "disconnect";
 }
 
 } // namespace
@@ -304,7 +303,7 @@ QVariantMap ShellController::activeProfile() const {
     return profiles_.isEmpty() ? QVariantMap{} : profiles_.first().toMap();
 }
 
-// Fills `{key}` placeholders with details values; `{editor.replacement.user}` reads a field of the
+// Fills `{key}` placeholders with details values; `{key.field}` reads a field of the
 // JSON a details value holds.
 QString ShellController::format(const QString &text, const QVariantMap &values) const {
     QString out = text;
