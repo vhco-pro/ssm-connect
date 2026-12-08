@@ -1,31 +1,15 @@
 ---
 status: draft
-status_description: "Revised after R-2 and the replacement-review removal; awaiting independent spec review."
+status_description: "Coverage fixed after R-3; owner chose not to re-review yet."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
   - linux/
   - windows/
-  - SSMConnectKit/Package.swift
-  - SSMConnectKit/AWSClient/
-  - SSMConnectKit/Sources/SSMConnectDomain/
-  - SSMConnectKit/Sources/SSMConnectWorkflow/
-  - SSMConnectKit/Sources/SSMConnectAWS/
-  - SSMConnectKit/Sources/SSMConnectMacOS/
-  - SSMConnectKit/Sources/SSMConnectWindows/
-  - SSMConnectKit/Sources/SSMConnectLinux/
-  - SSMConnectKit/Sources/SSMConnectProxy/
-  - SSMConnectKit/Sources/SSMConnectHelperCore/
-  - SSMConnectKit/Sources/SSMConnectHelper/
-  - SSMConnectKit/Sources/SSMConnectCLI/
-  - SSMConnectKit/Tests/
+  - SSMConnectKit/
   - packaging/
   - project.yml
-  - scripts/release/
-  - scripts/linux/
-  - scripts/fetch-plugin.sh
-  - scripts/fetch-plugin.ps1
-  - scripts/fetch-plugin-linux.sh
+  - scripts/
   - .github/workflows/
   - README.md
   - docs/specs/logical-workstation-replacement.spec.md
@@ -87,7 +71,7 @@ The helper already exposes editor recovery as an internal command
 The package already builds Swift helper and proxy products and shares the domain, workflow and
 AWS client layers across platforms (`SSMConnectKit/Package.swift:10-16,50-80`).
 The editor preparation path requires an installed editor and editor setup
-(`SSMConnectKit/Sources/SSMConnectWorkflow/RemoteDevelopmentStateMachine.swift:260-271`).
+(`SSMConnectKit/Sources/SSMConnectWorkflow/RemoteDevelopmentStateMachine.swift:254-257`).
 The private helper provides no commands on macOS (`SSMConnectKit/Sources/SSMConnectHelper/main.swift:30-38`).
 Its Windows and Linux lease owner is process-based, while macOS checks an application bundle
 (`SSMConnectKit/Sources/SSMConnectWorkflow/LeaseOwner.swift:39-60`;
@@ -435,10 +419,11 @@ FINDING: F-04
 KIND: factual
 SEVERITY: nit
 WHERE: Context / Background, lines 89-90; Design / Interface and authentication, lines 211-214; Sources
-EVIDENCE: The editor prerequisite citation points to RemoteDevelopmentStateMachine.swift:260-271, while the editor and setup checks are now at 254-257. Sources also omits ssh_config(5), which Design cites for connection-sharing behavior.
+EVIDENCE: The editor prerequisite citation points to RemoteDevelopmentStateMachine.swift:254-257, while the editor and setup checks are now at 254-257. Sources also omits ssh_config(5), which Design cites for connection-sharing behavior.
 PROPOSAL: Refresh the editor prerequisite citation and add ssh_config(5) to Sources with the claim it supports.
 
 ## Sources
 
 - [Remote VS Code specification](https://github.com/vhco-pro/ssm-connect/blob/cbd7afed5a45c9b836d08370ba6e8ae377b7ca4e/docs/specs/remote-vscode.spec.md): existing lease ownership, SSM transport and replacement boundaries.
 - [OpenSSH ssh(1)](https://man.openbsd.org/ssh.1#EXIT_STATUS): command execution and the 255 exit-status ambiguity.
+- [OpenSSH ssh_config(5)](https://man.openbsd.org/ssh_config.5#ControlMaster): connection sharing that the CLI disables.
