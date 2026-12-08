@@ -311,6 +311,7 @@ None.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-07 | R-1 | spec | `dcc7b7e8621ce6a7260328bea3bc473bc0c9db18` | gpt-6.1-sol | procedural | Blocking and should-fix findings; revision required. |
 | 2026-12-08 | R-2 | spec | `e8d0af8d95ba5ab6d709eae863ee124798ca2f56` | gpt-6.1-sol | procedural | One blocking coverage finding and four should-fix findings. |
+| 2026-12-08 | R-3 | spec | `8d4457917a3eefe6046e7074ce9b52224b4ee34e` | gpt-6.1-sol | procedural | One blocking coverage finding, two should-fix findings and one nit. |
 
 ### R-1
 
@@ -406,6 +407,36 @@ SEVERITY: should-fix
 WHERE: Context / Owner summary, line 46; Design / Lifetime and failures, artifact table and lines 256-259; AC-10; Test Plan / AC-10
 EVIDENCE: The revision addressing R-1 F-02 names downloadable artifacts, but leaves the Homebrew formula's build and publication path unnamed and omits the separate WinGet submission route. ci.yml:286-311 describes the existing external sync-cask path, while lines 408-437 submit manifests through a separate winget job. Building the four packages and inspecting their contents, as AC-10's proof requires, can pass without either CLI package-manager channel being wired. The pinned delivery convention requires affected artifacts and their complete publication paths to be named.
 PROPOSAL: Identify the planned formula location and synchronization route, and the CLI manifest's route through WinGet submission. Extend the proof to verify that rendered formula and manifest URLs and checksums reference the standalone CLI artifacts.
+
+### R-3
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter / covers; Design / Interface and authentication, lines 138-144 and 199; Design / Lifetime and failures, lines 255-263
+EVIDENCE: Coverage remains incomplete after R-2 F-01. SSMConnectKit/Package.swift:173 makes the macOS proxy depend on SSMConnectKit, whose Exports.swift:4-8 supplies its imported modules, but that source directory is absent from covers. SSMConnectKit/Package.resolved also controls dependency revisions and is consumed by the resolved-file builds in packaging/linux/build-packages.sh:67-68 and scripts/release.sh:94. Neither that lockfile nor scripts/release.sh is covered. Changes to these inputs can alter or break the required artifacts without invalidating the feature's review.
+PROPOSAL: Cover the remaining package and release inputs. Prefer sufficiently broad package and script paths over another incomplete enumeration.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Context / Owner summary, lines 54-55; Design / Interface and authentication, line 216; Design / Lifetime and failures, lines 229-236; Acceptance Criteria / AC-06; Test Plan / AC-06
+EVIDENCE: Lease invalidation and plugin termination do not establish the promised refusal of a new channel using the key within six seconds. EC2 Instance Connect authorization remains valid for 60 seconds ([SendSSHPublicKey](https://docs.aws.amazon.com/ec2-instance-connect/latest/APIReference/API_SendSSHPublicKey.html)). SSHAccess.swift:45-46 removes private material through explicit cleanup or deinitialization, neither of which runs when its owning process is force-killed. The design specifies no surviving cleanup owner for that key. The proof does not distinguish refusal by the dead lease from refusal when using the remaining key through an independently authorized transport.
+PROPOSAL: Decide whether the guarantee covers owned CLI transports or also reuse of the private key. Define the necessary cleanup behavior and make the proof distinguish those cases, documenting the EIC authorization window.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, lines 48-61; Scope, lines 120-124; Design / Lifetime and failures, lines 242-263; Acceptance Criteria / AC-07; Test Plan / AC-07
+EVIDENCE: The upgrade proof requires preserving settings and an unrelated lease, but does not require that the installed GUI can establish another editor channel afterward. A CLI package could preserve those files while replacing the GUI's proxy with a different build. LeaseOwner.swift:36-37 would then refuse the GUI lease. Existing desktop payloads use fixed runtime locations, including /usr/libexec/ssm-connect in packaging/linux/build-packages.sh:117-118. The proposed packages have no stated runtime-location ownership rule. Candidate regression suites can pass without detecting this installed-version conflict.
+PROPOSAL: Define independent ownership of the GUI and CLI runtime files. Extend the native installation, upgrade and rollback proof to keep a different GUI build installed and verify a fresh editor channel after each operation.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: Context / Background, lines 89-90; Design / Interface and authentication, lines 211-214; Sources
+EVIDENCE: The editor prerequisite citation points to RemoteDevelopmentStateMachine.swift:260-271, while the editor and setup checks are now at 254-257. Sources also omits ssh_config(5), which Design cites for connection-sharing behavior.
+PROPOSAL: Refresh the editor prerequisite citation and add ssh_config(5) to Sources with the claim it supports.
 
 ## Sources
 
