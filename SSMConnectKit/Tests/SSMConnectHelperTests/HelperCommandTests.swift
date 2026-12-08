@@ -771,8 +771,8 @@ struct HelperCommandTests {
                                  "connect", "disconnect", "stopWorkstation", "installEditorSetup", "openEditor",
                                  "startWebForwards", "stopWebForwards", "openBrowser"]
         // The parity inventory's commands, the preview Open Profile File shows before attaching, and the
-        // shells' report of a system resume, which is not a user control.
-        let parity = try ParityCommandTests.inventoryCommands().union(["previewProfileFile", "systemWake"])
+        // shells' reports of a system resume and of their own launch, which are not user controls.
+        let parity = try ParityCommandTests.inventoryCommands().union(["previewProfileFile", "systemWake", "appLaunch"])
         #expect(Set(f.runtime.commands().keys) == base.union(parity))
     }
 }

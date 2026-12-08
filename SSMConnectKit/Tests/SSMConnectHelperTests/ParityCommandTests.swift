@@ -196,6 +196,57 @@ struct ParityCommandTests {
         #expect(f.runtime.connection.state == .connected)
     }
 
+    // MARK: App launch (remote-vscode §16, restore-on-explicit-launch)
+
+    /// Opens the editor once, so its intent is remembered, then ends its access as Quit does.
+    static func quitWithRememberedEditor(_ f: Fixture) async throws {
+        try await HelperCommandTests.save(f, HelperCommandTests.configured(editor: true))
+        await HelperCommandTests.run(f, "setup", "installEditorSetup", ["consent": "true"])
+        await HelperCommandTests.run(f, "e", "openEditor")
+        #expect(Self.outcome(f, "e") == "completed")
+        f.runtime.editor.terminateForQuit()
+        #expect(!f.runtime.editor.isActive)
+    }
+
+    @Test("appLaunch from an explicit launch restores the remembered workspace's access without opening VS Code")
+    func explicitLaunchRestoresEditorAccess() async throws {
+        let f = try await HelperCommandTests.fixture()
+        try await Self.quitWithRememberedEditor(f)
+        let lease = f.root.appendingPathComponent("access")
+            .appendingPathComponent(HelperCommandTests.configured().id.uuidString).appendingPathComponent("lease.json")
+        #expect(!FileManager.default.fileExists(atPath: lease.path))
+        await HelperCommandTests.run(f, "l", "appLaunch", ["explicit": "true"])
+        #expect(Self.outcome(f, "l") == "completed")
+        await f.runtime.editor.awaitOpening()
+        #expect(f.runtime.editor.isActive, "editor access was not restored: \(f.runtime.editor.errorMessage ?? "no error")")
+        #expect(FileManager.default.fileExists(atPath: lease.path))
+        #expect(f.outbox.launches("vsCode").count == 1, "a launch opened another VS Code window")
+    }
+
+    @Test("appLaunch returns while the restore runs, so Cancel Recovery is not refused as busy")
+    func explicitLaunchLeavesTheEditorWorkflowFree() async throws {
+        let f = try await HelperCommandTests.fixture()
+        try await Self.quitWithRememberedEditor(f)
+        f.ec2.resolveDelay = .seconds(5)
+        await HelperCommandTests.run(f, "l", "appLaunch", ["explicit": "true"])
+        #expect(Self.outcome(f, "l") == "completed")
+        #expect(f.runtime.editor.isRecovering)
+        await HelperCommandTests.run(f, "x", "cancelEditorRecovery")
+        #expect(Self.outcome(f, "x") == "completed")
+        #expect(!f.runtime.editor.isRecovering)
+    }
+
+    @Test("appLaunch from a sign-in launch leaves remembered editor access stopped")
+    func loginLaunchDoesNotRestoreEditorAccess() async throws {
+        let f = try await HelperCommandTests.fixture()
+        try await Self.quitWithRememberedEditor(f)
+        await HelperCommandTests.run(f, "l", "appLaunch", ["explicit": "false"])
+        #expect(Self.outcome(f, "l") == "completed")
+        #expect(!f.runtime.editor.isRecovering && !f.runtime.editor.isOpening)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(!f.runtime.editor.isActive)
+    }
+
     // MARK: Web forwards and the editor after a sleep (T76, AC-18)
 
     static func waitUntil(seconds: Int, _ condition: @MainActor () -> Bool) async {

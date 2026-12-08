@@ -41,10 +41,13 @@ int main(int argc, char **argv) {
     LinuxShellPlatform platform([&](const QString &title, const QString &body) { if (tray) tray->showMessage(title, body, false); },
                                 [&](const QString &action, const QString &message) { if (tray) tray->showMessage(action, message, true); });
     ShellController controller(host, platform);
+    // An explicit launch restores remembered editor access once the helper is ready; a sign-in start does not.
+    controller.launched(!StartupRegistration::isSignInLaunch(app.arguments()));
     // After a sleep the helper checks its connections, as macOS does on its wake notification.
     SleepWatcher sleep;
     QObject::connect(&sleep, &SleepWatcher::resumed, &controller, &ShellController::systemResumed);
     StartupRegistration startup;
+    startup.refresh();
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("shell", &controller);
     engine.rootContext()->setContextProperty("startup", &startup);
@@ -94,7 +97,11 @@ int main(int argc, char **argv) {
     };
     QObject::connect(&controller, &ShellController::stateChanged, &app, updateTray);
     QObject::connect(&host, &HelperHost::statusChanged, &app, updateTray);
-    QObject::connect(instance.get(), &SingleInstance::activated, &app, showSettings);
+    // A second launch is the user opening SSM Connect again, as macOS's reopen is.
+    QObject::connect(instance.get(), &SingleInstance::activated, &app, [&] {
+        controller.launched(true);
+        showSettings();
+    });
     host.start();
     return app.exec();
 }

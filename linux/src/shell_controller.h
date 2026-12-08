@@ -113,6 +113,10 @@ public:
     HelperCommand *runCommand(const QString &command, const QVariantMap &arguments = {});
     /// The system woke from sleep: asks a ready helper, quietly, to check its connections.
     void systemResumed();
+    /// The shell was launched, or a second launch activated it: tells the helper once it is ready,
+    /// as the macOS app delegate does, so an explicit launch restores remembered editor access
+    /// (remote-vscode §16). A start at sign-in is not explicit.
+    void launched(bool explicitLaunch);
     /// A folder the user picks, for the profile editor's Zen profile folder.
     Q_INVOKABLE QString chooseFolder(const QString &title) { return platform_.chooseFolder(title); }
     /// The label macOS shows for the control in this state.
@@ -147,7 +151,9 @@ private:
     void handle(const QJsonObject &frame);
     void launch(const QJsonObject &fields);
     void sendSave(const QString &id, const QString &json, bool acceptFormatting);
+    void sendPendingLaunch();
 
+    QString pendingLaunch_;
     HelperHost &host_;
     ShellPlatform &platform_;
     QVariantList profiles_;

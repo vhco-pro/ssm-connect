@@ -621,6 +621,19 @@ been observed with this build. The complete UPGRADE criteria remain **not verifi
 from transport preparation. See the accepted 30-minute/replacement policy and current evidence in
 [the replacement contract](./logical-workstation-replacement.spec.md#7-accepted-client-policy-and-implementation-evidence-2026-10-17).
 
+### Windows and Linux Launch Delivery (2026-12-08)
+
+The Windows and Linux shells never delivered the launch event that macOS's app delegate runs, so
+reopening SSM Connect there restored nothing. The original window's proxy then refused the dead
+owner's lease with "editor access is unavailable or expired" and no recovery prompt, because a
+lease whose owner has exited is refused before any recovery request is written. Both shells now
+send the helper an `appLaunch` command once it is ready, explicit unless the shell was started
+with `--login`, and again as explicit when a second launch activates the running shell. Their
+sign-in start entries (the Windows Run value and the XDG autostart file) pass `--login`, and an
+entry an earlier build wrote is rewritten on the next launch. The helper starts the restore and
+returns, so Cancel Recovery stays available. Helper and shell tests cover the command; native
+Windows and Linux acceptance of the restored original window is **not verified**.
+
 ## 17. Physical Workstation Replacement Is a Separate Use Case
 
 Keeping the Mac-side authority stable does not yet make a replaced EC2 instance reconnectable

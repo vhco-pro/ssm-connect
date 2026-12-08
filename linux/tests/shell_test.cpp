@@ -648,6 +648,49 @@ private slots:
         QDBusConnection::disconnectFromBus(QStringLiteral("fake-logind"));
     }
 
+    void aLaunchReachesTheHelperOnceItIsReady() {
+        ManualClock clock;
+        FakeSpawner spawner;
+        spawner.configure = [](FakeHelper &helper) { helper.onCommand = [](const QString &name) { return respond(name); }; };
+        HelperHost host(spawner, Build, limits(), clock);
+        RecordingPlatform platform;
+        ShellController controller(host, platform);
+        // The shell reports its launch before the helper has started, as main does.
+        controller.launched(true);
+        host.start();
+        QTRY_COMPARE(host.status(), HelperHostStatus::Ready);
+        auto launches = [&] {
+            QStringList values;
+            for (const auto &frame : spawner.started[0]->receivedFrames)
+                if (frame.value("type") == "command" && frame.value("name") == "appLaunch")
+                    values << frame.value("arguments").toObject().value("explicit").toString();
+            return values;
+        };
+        QTRY_COMPARE(launches(), QStringList{"true"});
+        QTest::qWait(300);
+        QCOMPARE(launches(), QStringList{"true"});
+        // A second launch activating this shell is explicit, as macOS's reopen is.
+        controller.launched(true);
+        QTRY_COMPARE(launches(), (QStringList{"true", "true"}));
+        QVERIFY(platform.calls.filter(QStringLiteral("error")).isEmpty());
+    }
+
+    void aSignInLaunchIsNotExplicit() {
+        QVERIFY(StartupRegistration::isSignInLaunch({"/usr/bin/ssm-connect", "--login"}));
+        QVERIFY(!StartupRegistration::isSignInLaunch({"/usr/bin/ssm-connect"}));
+        ManualClock clock;
+        FakeSpawner spawner;
+        spawner.configure = [](FakeHelper &helper) { helper.onCommand = [](const QString &name) { return respond(name); }; };
+        HelperHost host(spawner, Build, limits(), clock);
+        RecordingPlatform platform;
+        ShellController controller(host, platform);
+        controller.launched(!StartupRegistration::isSignInLaunch({"/usr/bin/ssm-connect", "--login"}));
+        host.start();
+        QTRY_VERIFY(!spawner.started.empty() && spawner.started[0]->commands().contains("appLaunch"));
+        for (const auto &frame : spawner.started[0]->receivedFrames)
+            if (frame.value("name") == "appLaunch") QCOMPARE(frame.value("arguments").toObject().value("explicit").toString(), QStringLiteral("false"));
+    }
+
     void startingAtSignInIsAnXdgAutostartEntry() {
         QTemporaryDir config;
         StartupRegistration startup(config.path());
@@ -658,9 +701,30 @@ private slots:
         QVERIFY(entry.open(QIODevice::ReadOnly));
         const QString text = QString::fromUtf8(entry.readAll());
         QVERIFY(text.contains("Type=Application"));
-        QVERIFY(text.contains("Exec=/usr/bin/ssm-connect"));
+        // A sign-in start says so, so it does not restore editor access as an explicit launch does.
+        QVERIFY(text.contains("Exec=/usr/bin/ssm-connect --login\n"));
         startup.setEnabled(false, {});
         QVERIFY(!startup.isEnabled());
+    }
+
+    void anEarlierAutostartEntryGainsTheSignInArgument() {
+        QTemporaryDir config;
+        StartupRegistration startup(config.path());
+        startup.refresh();
+        QVERIFY(!startup.isEnabled()); // never turns sign-in start on
+        QDir().mkpath(config.path() + "/autostart");
+        QFile entry(config.path() + "/autostart/ssm-connect.desktop");
+        QVERIFY(entry.open(QIODevice::WriteOnly));
+        // Another path, and a start the desktop's settings turned off.
+        entry.write("[Desktop Entry]\nType=Application\nName=SSM Connect\nExec=/opt/ssm-connect/bin/ssm-connect\nIcon=ssm-connect\n"
+                    "X-GNOME-Autostart-enabled=false\nNoDisplay=false\n");
+        entry.close();
+        startup.refresh();
+        startup.refresh();
+        QVERIFY(entry.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(entry.readAll()),
+                 QStringLiteral("[Desktop Entry]\nType=Application\nName=SSM Connect\nExec=/opt/ssm-connect/bin/ssm-connect --login\n"
+                                "Icon=ssm-connect\nX-GNOME-Autostart-enabled=false\nNoDisplay=false\n"));
     }
 };
 

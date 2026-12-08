@@ -40,6 +40,7 @@ public sealed class ShellController
     {
         if (host.Status == HelperHostStatus.Ready)
         {
+            SendPendingLaunch();
             _ = ReloadProfilesAsync(quiet: true);
             return;
         }
@@ -409,6 +410,33 @@ public sealed class ShellController
         // Quiet: a helper that is busy or stopped needs no wake check, and nothing here is the user's doing.
         if (mode != Microsoft.Win32.PowerModes.Resume || host.Status != HelperHostStatus.Ready) return;
         _ = host.SendAsync("systemWake", Empty, CancellationToken.None);
+    }
+
+    string? pendingLaunch;
+
+    /// <summary>
+    /// The shell was launched, or a second launch activated it: tells the helper once it is ready,
+    /// as the macOS app delegate does, so an explicit launch restores remembered editor access
+    /// (remote-vscode §16). A start at sign-in is not explicit. Quiet, as nothing here is an action.
+    /// </summary>
+    public void Launched(bool explicitLaunch)
+    {
+        lock (launchLock) pendingLaunch = explicitLaunch ? "true" : "false";
+        SendPendingLaunch();
+    }
+
+    readonly object launchLock = new();
+
+    void SendPendingLaunch()
+    {
+        string? launch;
+        lock (launchLock)
+        {
+            if (pendingLaunch is null || host.Status != HelperHostStatus.Ready) return;
+            launch = pendingLaunch;
+            pendingLaunch = null;
+        }
+        _ = host.SendAsync("appLaunch", new Dictionary<string, string> { ["explicit"] = launch }, CancellationToken.None);
     }
 
     /// <summary>
