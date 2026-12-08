@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after R-4; awaiting independent spec review."
+status_description: "Clean spec review R-5; awaiting owner acceptance."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
@@ -314,6 +314,7 @@ None.
 | 2026-12-08 | R-2 | spec | `e8d0af8d95ba5ab6d709eae863ee124798ca2f56` | gpt-6.1-sol | procedural | One blocking coverage finding and four should-fix findings. |
 | 2026-12-08 | R-3 | spec | `8d4457917a3eefe6046e7074ce9b52224b4ee34e` | gpt-6.1-sol | procedural | One blocking coverage finding, two should-fix findings and one nit. |
 | 2026-12-08 | R-4 | spec | `9691542be437bd426d6f724b19eff05e0be7b061` | gpt-6.1-sol | procedural | One blocking coverage finding and two nits. |
+| 2026-12-08 | R-5 | spec | `158d73899accbbf541ceffc265b25033a455a7b8` | gpt-6.1-sol | procedural | No findings. |
 
 ### R-1
 
@@ -462,6 +463,10 @@ SEVERITY: nit
 WHERE: Design / Interface and authentication, lines 124-127; Design / Lifetime and failures, lines 223-225; Sources
 EVIDENCE: This revision introduces citations to [swift-argument-parser](https://github.com/apple/swift-argument-parser) and [SendSSHPublicKey](https://docs.aws.amazon.com/ec2-instance-connect/latest/APIReference/API_SendSSHPublicKey.html), but neither appears in Sources. The pinned feature-document standard requires Sources to list external pages read and the claims they support.
 PROPOSAL: Add both sources with their supported claims.
+
+### R-5
+
+NO FINDINGS
 
 ## Sources
 
