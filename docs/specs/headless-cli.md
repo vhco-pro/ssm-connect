@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Independent review found a blocker; decisions and revision pending."
+status_description: "Revised after R-1; awaiting independent spec review."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
@@ -15,9 +15,13 @@ covers:
   - SSMConnectKit/Sources/SSMConnectLinux/
   - SSMConnectKit/Sources/SSMConnectProxy/
   - SSMConnectKit/Sources/SSMConnectHelperCore/
+  - SSMConnectKit/Sources/SSMConnectHelper/
+  - SSMConnectKit/Sources/SSMConnectCLI/
   - SSMConnectKit/Tests/
   - packaging/
   - project.yml
+  - scripts/release/
+  - scripts/linux/
   - .github/workflows/
   - README.md
 ---
@@ -38,10 +42,13 @@ session, and opens an SSH channel to the profile's mapped workstation user.
 
 The owner chose Swift, standalone packages for macOS, Windows and Linux, and a foreground process
 for each connection. The CLI needs a new non-editor preparation path and platform-specific
-process and packaging work. It refuses an expired login, an unexpected replacement or a changed
-host key with an actionable error. An external login workflow can refresh
-SSO; the CLI then retries only when invoked again. A stopped workstation is not started. The CLI
-keeps OpenSSH's exit-status behavior, including the ambiguity of exit code 255.
+process and packaging work. Where a choice has a precedent in the existing product, the CLI follows
+it. It ships through the same release channels as the app, in its own packages. It refreshes SSO
+silently the way the editor proxy does and never starts a browser or device login; an expired login
+needs an external sign-in. Target bindings use the editor's publication lock. Access ends on owner
+death within the proxy's existing polling and grace bounds. A dispatched command is never replayed
+automatically. A stopped workstation is not started. The CLI keeps OpenSSH's exit-status behavior,
+including the ambiguity of exit code 255.
 
 Existing GUI, editor, desktop and browser flows stay unchanged. The CLI must not require VS Code
 or DCV and must not copy credentials from another machine. It uses a private temporary key and
@@ -50,9 +57,9 @@ the current account's identity rather than a shared fallback user.
 The proposed checks cover real shell and command execution, session cleanup, authorization,
 concurrent use and replacement refusal on each supported platform without a display. They are
 planned, not observed. Swift is not installed on the current tooling server; a source inspection
-does not prove a new CLI will build or work on any platform. The first independent spec review found a blocker and design gaps. The decisions below and a new
-review are needed before acceptance, which would authorize task planning, not implementation,
-release or live workstation access.
+does not prove a new CLI will build or work on any platform. The first independent spec review found a blocker and design gaps; this revision addresses them
+and needs a new review. Acceptance would authorize task planning, not implementation, release or
+live workstation access.
 
 ### Background
 
@@ -83,7 +90,10 @@ The existing Fedora desktop package requires Qt and systemd (`packaging/linux/ss
 Its build uses a static Swift runtime but still links system libcurl and builds separately for
 Fedora and Ubuntu (`packaging/linux/build-packages.sh:57-76`). Windows packages the Swift runtime
 DLLs (`packaging/windows/Build-Release.ps1:114-161`); macOS signs embedded helpers
-(`project.yml:61-107`). These are existing release paths, not proof of a CLI package.
+(`project.yml:61-107`). The release workflow publishes a macOS ZIP that the Homebrew tap's cask
+follows, a Windows per-user MSI with a WinGet manifest, and Fedora and Ubuntu packages
+(`.github/workflows/ci.yml:15-19`; `README.md:69-100`). These are existing release paths, not proof
+of a CLI package.
 
 ## Scope
 
@@ -129,6 +139,17 @@ persist any CLI target binding under the selected source kind and stable ID, and
 account, role, SSO authority, region, tag selector and resolved user before reuse. An ID reused
 with changed identity must fail closed instead of inheriting the old target's approval.
 
+A binding records the source kind, stable ID, profile identity fields, instance ID and user in a
+versioned owner-only file under the CLI's state directory. First use and replacement approval read,
+validate and publish it while holding an exclusive owner-only lock, the same mechanism the editor
+uses for its publication (`SSMConnectKit/Sources/SSMConnectWorkflow/RemoteDevelopmentStateMachine.swift:365`;
+`SSMConnectKit/Sources/SSMConnectWorkflow/PrivateFiles.swift:74-77`). Under the lock, a process
+publishes only when the stored binding still equals the value it validated; otherwise it fails
+without connecting. Publication writes a private temporary file and renames it into place, so an
+interrupted writer leaves the previous binding. An unreadable, oversized or unknown-version binding
+fails closed with a diagnostic naming the file; it is never overwritten silently. A held lock fails
+with a retryable conflict diagnostic, as the editor's does.
+
 The proposed executable is `ssm-connect-cli`, leaving the existing desktop executable name
 unchanged. Its interface is:
 
@@ -140,11 +161,20 @@ ssm-connect-cli review-replacement (--profile <id-or-name> | --profile-file <pat
 ssm-connect-cli approve-replacement (--profile <id-or-name> | --profile-file <path>) --previous <instance-id> --replacement <instance-id> --user <user>
 ```
 
+The source code lives in a new `SSMConnectCLI` executable target in
+`SSMConnectKit/Sources/SSMConnectCLI/`.
+
 `profiles --json` returns `{"schema_version":1,"profiles":[{"id":"...","name":"..."}]}`.
 The CLI reads the app's actual user-scoped profile store on each platform without changing the
 selected GUI profile. In particular, macOS needs the app's preferences domain, not the CLI
 process's default domain. A missing or unreadable local store is reported explicitly; a portable
 file can still be selected independently. No profile contents or SSO tokens enter the listing.
+
+CLI-generated output follows the terminal-output standard at the repository's pinned docs revision.
+Diagnostics and human-readable listings use the labelled status words and symbols, with an ASCII
+alternative. They add colour only on a TTY when `NO_COLOR` is absent or empty, and stay
+append-only plain text on a non-TTY stream. JSON output and remote command bytes are never
+decorated or rewritten.
 
 The shell operation opens an interactive SSH session. The command operation sends the user-supplied
 remote command to the mapped workstation user and streams stdout and stderr. CLI diagnostics go
@@ -160,8 +190,17 @@ OpenSSH returns the remote exit status or 255 on transport failure
 be distinguished from SSH failure using the process exit code alone. The CLI preserves that
 behavior and documents 255 as ambiguous; it never reports it as success.
 
+Once a command has been dispatched, the CLI never replays it, as OpenSSH does not. A transport
+failure after dispatch can leave the remote outcome unknown; the diagnostic says so, and the caller
+decides whether a retry is safe.
+
 Use the profile's account, SSO start URL, SSO region, resource region, tag selector and mapped or explicitly configured
 user. Reuse the shared auth and SSH-over-SSM services and the bundled Session Manager plugin.
+Authorization uses the same non-interactive path as the editor proxy: reuse a valid cached token,
+otherwise refresh it silently with the cached refresh token and write it back, and otherwise fail
+with sign-in required (`SSMConnectKit/Sources/SSMConnectAWS/ClientAuthProvider.swift:47-54,66-91`;
+`SSMConnectKit/Sources/SSMConnectWorkflow/EditorProxy.swift:58`). The CLI never calls client
+registration, device authorization or device-code polling.
 If authorization needs interaction, exit nonzero and identify the profile and SSO authority to
 refresh; show an AWS CLI session name only when it can be resolved unambiguously from local config.
 Do not open a browser, ask for a password, or start a second authentication workflow.
@@ -184,7 +223,11 @@ Do not treat first use as proof of the remote host's identity.
 ### Lifetime and failures
 
 The foreground owner keeps the key and any lease valid only while its connection
-is active. On normal exit, cancellation or startup failure it closes owned processes and removes
+is active. Owned transports follow the editor proxy's existing currency check: a new channel is
+refused as soon as the owner is no longer live, and an existing one is polled every 250 ms, asked
+to stop, and forced after a five-second grace period
+(`SSMConnectKit/Sources/SSMConnectWorkflow/EditorProxy.swift:105-135`). On a responsive host, access
+therefore ends within six seconds of owner death. On normal exit, cancellation or startup failure it closes owned processes and removes
 its own temporary material. An unexpected owner death must make the lease unusable; a later run
 may clean up only material it can prove is its own. SSH, plugin or AWS failures return nonzero
 and an actionable diagnostic. A remote command's failure is not reported as CLI success.
@@ -194,6 +237,21 @@ must not close the other or an existing GUI/editor session. A changed profile or
 preparation fails closed. Retry starts a fresh attempt and does not duplicate a live channel.
 Upgrade or rollback must leave existing GUI-owned leases and settings untouched; an incompatible
 helper or lease must fail before an AWS call.
+
+Silent SSO refresh writes the shared AWS SSO cache in the same way the app and the AWS CLI do.
+
+Not handled: a refresh that completes after a newer external login can replace that login's cache
+entry, as the existing app can today; the next invocation then refreshes or asks for sign-in
+(R-1 F-08).
+
+The CLI ships in its own artifacts through the existing release workflow and channels:
+
+| Platform | Artifact | Build | Publication and integrity |
+| --- | --- | --- | --- |
+| macOS 14+ arm64 | `ssm-connect-cli-<version>-macos-arm64.zip` | A CLI step beside `scripts/release.sh` | The `macos` job uploads it signed and notarized, and `macos-preview` ad-hoc signed; a Homebrew formula in the existing tap follows it. |
+| Windows 11 x64 | `SSMConnectCLI-<version>-x64.msi` | A CLI package beside `packaging/windows/Build-Release.ps1` | The `windows` job uploads it with a SHA-256 file and a WinGet manifest, unsigned like the app's MSI. |
+| Fedora 43 x86-64 | `ssm-connect-cli-<version>-fedora43-x86_64.rpm` | `packaging/linux/build-packages.sh` | The `linux` job uploads it with a SHA-256 file. |
+| Ubuntu 24.04 amd64 | `ssm-connect-cli-<version>-ubuntu24.04-amd64.deb` | `packaging/linux/build-packages.sh` | The `linux` job uploads it with a SHA-256 file. |
 
 Standalone CLI release artifacts for each supported platform must not require installing the GUI
 package or its Qt, WPF or desktop-session dependencies. Each package must locate a same-build plugin
@@ -206,32 +264,34 @@ When the workstation is stopped, the CLI reports that state and exits without st
 ## Acceptance Criteria
 
 - [ ] AC-01: On each supported platform without a display or editor, a user can select an existing local profile or a validated portable profile and reach the mapped workstation user with an interactive shell.
-- [ ] AC-02: A noninteractive caller can run an explicitly supplied remote command and receive stdout, stderr and OpenSSH's exit status, with exit code 255 documented as ambiguous.
-- [ ] AC-03: Expired SSO, ambiguous or invalid profiles, unavailable dependencies and denied AWS authorization produce actionable nonzero failures without an interactive browser or credential disclosure.
+- [ ] AC-02: A noninteractive caller can run an explicitly supplied remote command and receive stdout, stderr and OpenSSH's exit status, with exit code 255 documented as ambiguous, and a dispatched command is never replayed automatically.
+- [ ] AC-03: Expired SSO, ambiguous or invalid profiles, unavailable dependencies and denied AWS authorization produce actionable nonzero failures without an interactive browser, device authorization or credential disclosure, while a refreshable cached login is renewed silently.
 - [ ] AC-04: The connection uses the profile's account, selector and user through SSH over SSM, with a temporary key and host-key checking; a changed target or host key cannot be silently accepted.
 - [ ] AC-05: Concurrent CLI connections and an existing GUI/editor connection retain independent ownership, and ending one does not disrupt the others.
-- [ ] AC-06: Normal exit, cancellation, failure and owner death leave no usable CLI-owned access after the owner ends, without deleting another session's state.
+- [ ] AC-06: Normal exit, cancellation, failure and owner death leave no usable CLI-owned access within six seconds of the owner ending on a responsive host, without deleting another session's state.
 - [ ] AC-07: Existing GUI and editor flows and settings remain usable across CLI installation, upgrade and rollback on each supported platform.
-- [ ] AC-08: Help and user documentation explain profile selection, shell and command invocation, authentication recovery, target verification and the selected stopped-workstation behavior.
+- [ ] AC-08: Help and user documentation explain profile selection, shell and command invocation, authentication recovery, target verification and stopped-workstation refusal, the unknown outcome after a transport failure, and silent SSO refresh.
 - [ ] AC-09: CLI use follows the definitions of shell, command and profile in this document.
 - [ ] AC-10: Standalone release artifacts for every supported platform provide a usable CLI and its compatible dependencies without installing the GUI package or a Swift toolchain.
 - [ ] AC-11: A stopped workstation is reported without changing its power state.
+- [ ] AC-12: CLI-generated human output follows the terminal-output standard, and JSON output and remote command bytes are undecorated.
 
 ## Test Plan
 
 | Criterion | Proof |
 | --- | --- |
 | AC-01 | On each supported platform without a graphical session, VS Code or DCV, use a local profile and a portable file against an explicitly authorized test workstation; verify interactive input, output, resize and mapped user. |
-| AC-02 | On each supported platform run a command with distinct stdout and stderr and exit codes 0, 7 and 255; separately induce an SSH failure and verify both 255 outcomes are treated as ambiguous. Test spaces, quotes, Unicode and empty inputs without local shell evaluation. |
-| AC-03 | Per-platform tests use missing dependencies, expired SSO, denied authorization, duplicate names and malformed files; assert no AWS call for preflight failures, no browser launch, nonzero results and no seeded secrets in output or state. Verify the app's real profile store is read without modifying its selection and the JSON profile listing has only the documented fields. |
-| AC-04 | With fake AWS and SSH services, verify account, instance, user and stable profile binding and per-channel key authorization; reject an unexpected instance, changed host key and unapproved replacement. Verify review displays the old and new targets, explicit approval succeeds only for an unchanged candidate, and shell and command never approve it. Repeat SSH-over-SSM on each supported platform against an authorized disposable workstation. |
+| AC-02 | On each supported platform run a command with distinct stdout and stderr and exit codes 0, 7 and 255; separately induce an SSH failure and verify both 255 outcomes are treated as ambiguous. Test spaces, quotes, Unicode and empty inputs without local shell evaluation. Drop the transport after a command has written a remote marker but before its exit status arrives; verify a nonzero unknown-outcome diagnostic and exactly one marker. |
+| AC-03 | Per-platform tests use missing dependencies, expired SSO, denied authorization, duplicate names and malformed files; assert no AWS call for preflight failures, no browser launch, no `RegisterClient`, `StartDeviceAuthorization` or device-code `CreateToken` call, nonzero results and no seeded secrets in output or state. Cover a missing token, an expired token without refresh and a rejected refresh, and verify a refreshable token is renewed silently. Verify the app's real profile store is read without modifying its selection and the JSON profile listing has only the documented fields. |
+| AC-04 | With fake AWS and SSH services, verify account, instance, user and stable profile binding and per-channel key authorization; reject an unexpected instance, changed host key and unapproved replacement. Verify review displays the old and new targets, explicit approval succeeds only for an unchanged candidate, and shell and command never approve it. Race two first uses resolving different instances and two approvals; exactly one publishes and the other fails without connecting. Kill a writer mid-publication and verify the previous binding survives; verify unreadable and unknown-version bindings fail closed unchanged. Repeat SSH-over-SSM on each supported platform against an authorized disposable workstation. |
 | AC-05 | Automated concurrent-session tests and an authorized integration scenario on each supported platform keep two CLI sessions and one existing GUI/editor session alive while each CLI session is stopped in turn. |
-| AC-06 | Tests inject cancellation and failures before and after each resource creation, plus process death; verify owner checks, cleanup and another session's retained files and transport. |
+| AC-06 | Tests inject cancellation and failures before and after each resource creation; verify owner checks, cleanup and another session's retained files and transport. On each supported platform, force-kill the real foreground CLI process during a shell and a command; verify SSH and plugin children end within six seconds, a new channel with its key or lease is refused, and another CLI session and the GUI/editor session stay usable. |
 | AC-07 | Native install, upgrade and rollback tests on each supported platform preserve seeded GUI settings and an unrelated lease; existing editor and GUI regression suites pass. |
 | AC-08 | Run the documented commands in clean headless environments on each supported platform, including authentication and target-change failure paths, and compare the help with the supported interface. |
 | AC-09 | Check help, documentation and tests use the glossary meanings and distinguish interactive shell from noninteractive command execution. |
-| AC-10 | Build the standalone macOS, Windows, Fedora and Ubuntu release artifacts through their actual publication paths; inspect contents and signatures or checksums as applicable, install on clean matching hosts and run the CLI without Swift or a GUI. |
+| AC-10 | Build the four artifacts in the Design table through the named release jobs; inspect contents and signatures or checksums as applicable, install on clean matching hosts and run the CLI without Swift or a GUI. |
 | AC-11 | Use a stopped authorized test workstation and fake AWS services to verify a nonzero diagnostic and that no start operation is requested. |
+| AC-12 | Capture success, failure, skipped and empty outcomes from `profiles` and diagnostics in Unicode and ASCII, on a TTY and redirected, with `NO_COLOR` absent, empty, `0` and `1`; assert plain captures contain no ANSI or cursor bytes, `profiles --json` parses against its schema undecorated, and remote command output is byte-identical. |
 
 ## Tasks
 
@@ -239,64 +299,7 @@ None yet; written once the document is planned.
 
 ## Open Questions
 
-### Q1: How should the standalone CLI be distributed?
-
-**Recommendation:** A. Archives are straightforward to install without the desktop packages.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Archives** | A macOS and Linux tarball per supported platform, and a Windows ZIP, each with a checksum; macOS stable binaries are signed and notarized. | Users unpack and place the executable themselves. |
-| **B. Native installers** | A macOS installer package, Windows MSI, Fedora RPM and Ubuntu DEB, independent of desktop installation, with checksums and macOS stable signing and notarization. | Each installer needs its own installation, upgrade and removal tests. |
-
-**Why this is yours:** This chooses the installation and release experience.
-
-### Q2: How should concurrent processes publish workstation bindings?
-
-**Recommendation:** A. One short cross-process lock makes first binding and replacement approval
-use the same rule.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Locked transaction** | Each process locks the binding, validates the expected prior value, and atomically publishes its change. Unreadable or incompatible state fails closed. | Processes contend briefly for a lock and must recover safely after an interrupted writer. |
-| **B. Atomic compare-and-swap** | A process publishes only if the binding still has the expected prior value, without holding a lock across the transaction. Unreadable or incompatible state fails closed. | The implementation needs a portable conditional-publication mechanism and conflict handling. |
-
-**Why this is yours:** This chooses how parallel connections and replacement approvals coordinate.
-
-### Q3: Should a dispatched command ever be retried automatically?
-
-**Recommendation:** A. A transport failure can leave the remote outcome unknown; repeating a command
-could repeat its side effects.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Never replay** | The CLI never automatically replays a dispatched command; the caller decides whether an uncertain outcome is safe to retry. | A caller must handle recovery. |
-| **B. Explicit unsafe retry** | A caller may opt in to automatic replay after a transport failure. Without that opt-in, the CLI never replays a dispatched command. | An opted-in command can execute more than once, and the CLI needs retry limits and documentation. |
-
-**Why this is yours:** This determines whether automation can repeat remote side effects.
-
-### Q4: How quickly must access end after the foreground owner is killed?
-
-**Recommendation:** A. The existing editor proxy polls every 250 ms and allows a five-second
-termination grace period.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Six seconds** | On a responsive host, new channels are refused immediately and the owned transport ends within six seconds. | Native tests must verify the bound on each platform. |
-| **B. Thirty seconds** | The same refusal and termination guarantee with a 30-second bound on a responsive host. | An existing channel can remain usable longer after owner death. |
-
-**Why this is yours:** This sets the exposure window for a killed connection owner.
-
-### Q5: How should the CLI handle SSO token refresh alongside other clients?
-
-**Recommendation:** A. Read the existing login without writing its shared cache, and ask for an
-external refresh when it expires.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. External refresh** | The CLI reads a valid shared SSO token but never refreshes or writes it; a user refreshes the login externally when needed. | Connections cannot silently renew an expiring token. |
-| **B. Separate CLI login** | The CLI uses a separately established, isolated SSO cache and may silently refresh that cache without altering the desktop or AWS CLI login. | A user must establish and maintain another login, and the CLI needs isolated cache configuration and tests. |
-
-**Why this is yours:** This chooses whether headless and desktop clients share a login and how renewal works.
+None.
 
 ## Review Log
 
