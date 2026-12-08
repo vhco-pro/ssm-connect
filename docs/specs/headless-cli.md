@@ -315,6 +315,7 @@ None.
 | 2026-12-08 | R-3 | spec | `8d4457917a3eefe6046e7074ce9b52224b4ee34e` | gpt-6.1-sol | procedural | One blocking coverage finding, two should-fix findings and one nit. |
 | 2026-12-08 | R-4 | spec | `9691542be437bd426d6f724b19eff05e0be7b061` | gpt-6.1-sol | procedural | One blocking coverage finding and two nits. |
 | 2026-12-08 | R-5 | spec | `158d73899accbbf541ceffc265b25033a455a7b8` | gpt-6.1-sol | procedural | No findings. |
+| 2026-12-08 | R-5 | spec | `158d73899accbbf541ceffc265b25033a455a7b8` | n/a | n/a | accepted by owner |
 
 ### R-1
 
