@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QUuid>
 
+#include <utility>
+
 namespace ssmconnect {
 
 namespace {
@@ -23,6 +25,7 @@ ShellController::ShellController(HelperHost &host, ShellPlatform &platform, QObj
     // replacement starts with none: what the stopped helper reported no longer describes anything.
     connect(&host_, &HelperHost::statusChanged, this, [this] {
         if (host_.status() == HelperHostStatus::Ready) {
+            sendPendingLaunch();
             reloadProfiles({}, true);
             return;
         }
@@ -504,6 +507,18 @@ HelperCommand *ShellController::runCommand(const QString &command, const QVarian
 void ShellController::systemResumed() {
     // Quiet: a helper that is busy or stopped needs no wake check, and the user did nothing to be told about.
     if (host_.status() == HelperHostStatus::Ready) host_.send(QStringLiteral("systemWake"), {});
+}
+
+void ShellController::launched(bool explicitLaunch) {
+    pendingLaunch_ = explicitLaunch ? QStringLiteral("true") : QStringLiteral("false");
+    sendPendingLaunch();
+}
+
+void ShellController::sendPendingLaunch() {
+    // Quiet, as nothing here is the user's action; the editor's own state reports a failed restore.
+    if (pendingLaunch_.isEmpty() || host_.status() != HelperHostStatus::Ready) return;
+    const QString launch = std::exchange(pendingLaunch_, QString());
+    host_.send(QStringLiteral("appLaunch"), {{QStringLiteral("explicit"), launch}});
 }
 
 } // namespace ssmconnect

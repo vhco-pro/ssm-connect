@@ -99,6 +99,53 @@ public sealed class ShellDriveThroughTests
     }
 
     [Fact]
+    public void ALaunchReachesTheHelperOnceItIsReady()
+    {
+        HelperHostTests.FakeHelper? helper = null;
+        var platform = new RecordingPlatform();
+        RunOnSta(async () =>
+        {
+            var spawner = new HelperHostTests.FakeSpawner(() => helper = new HelperHostTests.FakeHelper { OnCommand = Completed });
+            var host = new HelperHost(spawner, "build-1", HelperHostLimits.Default, TimeProvider.System);
+            var controller = new ShellController(host, platform);
+            // The shell reports its launch before the helper has started, as App.OnStartup does.
+            controller.Launched(explicitLaunch: true);
+            await host.StartAsync();
+            await Eventually(() => Launches(helper!).Count == 1);
+            await Task.Delay(300);
+            Assert.Equal(["true"], Launches(helper!));
+            // A second launch activating this shell is explicit, as macOS's reopen is.
+            controller.Launched(explicitLaunch: true);
+            await Eventually(() => Launches(helper!).Count == 2);
+            lock (platform.Calls) Assert.DoesNotContain(platform.Calls, c => c.StartsWith("error", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public void ASignInLaunchIsNotExplicit()
+    {
+        HelperHostTests.FakeHelper? helper = null;
+        RunOnSta(async () =>
+        {
+            var spawner = new HelperHostTests.FakeSpawner(() => helper = new HelperHostTests.FakeHelper { OnCommand = Completed });
+            var host = new HelperHost(spawner, "build-1", HelperHostLimits.Default, TimeProvider.System);
+            var controller = new ShellController(host, new RecordingPlatform());
+            controller.Launched(explicitLaunch: !StartupRegistration.IsSignInLaunch(["--login"]));
+            await host.StartAsync();
+            await Eventually(() => Launches(helper!).Count == 1);
+            Assert.Equal(["false"], Launches(helper!));
+        });
+        Assert.False(StartupRegistration.IsSignInLaunch([]));
+    }
+
+    static List<string?> Launches(HelperHostTests.FakeHelper helper)
+    {
+        lock (helper.Received)
+            return helper.Received.Where(f => (string?)f["type"] == "command" && (string?)f["name"] == "appLaunch")
+                .Select(f => (string?)f["arguments"]?["explicit"]).ToList();
+    }
+
+    [Fact]
     public void TrayAndSettingsControlsReachTheHelper()
     {
         HelperHostTests.FakeHelper? helper = null;
@@ -363,9 +410,30 @@ public sealed class StartupRegistrationTests
             startup.SetEnabled(true, @"C:\Program Files\SSM Connect\SSMConnect.exe");
             Assert.True(startup.IsEnabled);
             using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key))
-                Assert.Equal("\"C:\\Program Files\\SSM Connect\\SSMConnect.exe\"", run?.GetValue("SSM Connect"));
+                // A sign-in start says so, so it does not restore editor access as an explicit launch does.
+                Assert.Equal("\"C:\\Program Files\\SSM Connect\\SSMConnect.exe\" --login", run?.GetValue("SSM Connect"));
             startup.SetEnabled(false, "");
             Assert.False(startup.IsEnabled);
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\SSMConnectTests", throwOnMissingSubKey: false); }
+    }
+
+    [Fact]
+    public void AnEarlierRunValueGainsTheSignInArgument()
+    {
+        var key = @"Software\SSMConnectTests\Run-" + Guid.NewGuid();
+        var startup = new StartupRegistration("SSM Connect", key);
+        try
+        {
+            startup.Refresh();
+            Assert.False(startup.IsEnabled); // never turns sign-in start on
+            // The stored path stays: another copy of SSM Connect launching does not take the entry over.
+            using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(key))
+                run.SetValue("SSM Connect", "\"D:\\Apps\\SSM Connect\\SSMConnect.exe\"");
+            startup.Refresh();
+            startup.Refresh();
+            using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key))
+                Assert.Equal("\"D:\\Apps\\SSM Connect\\SSMConnect.exe\" --login", run?.GetValue("SSM Connect"));
         }
         finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\SSMConnectTests", throwOnMissingSubKey: false); }
     }

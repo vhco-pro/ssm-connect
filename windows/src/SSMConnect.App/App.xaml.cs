@@ -36,6 +36,13 @@ public partial class App : Application
             showError: (action, message) => tray.ShowNotification(action, message, TrayNotificationKind.Error),
             clipboardClearSeconds: () => int.TryParse((string?)controller?.AppSettings["clipboardAutoClearSeconds"], out var seconds) ? seconds : 30);
         controller = new ShellController(host, platform);
+        // An explicit launch restores remembered editor access once the helper is ready; a sign-in start does not.
+        controller.Launched(explicitLaunch: !StartupRegistration.IsSignInLaunch(e.Args));
+        try { new StartupRegistration().Refresh(); }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            platform.ShowError("Launch at login", "The sign-in start could not be updated: " + error.Message);
+        }
         menu = TrayMenu.Build(controller, ShowSettings, () => _ = host.RetryAsync(), Quit);
         var shell = controller;
         shell.ShowAboutRequested += () => about.Show(() => new AboutWindow(shell));
@@ -50,7 +57,12 @@ public partial class App : Application
         tray.ContextMenuRequested += () => TrayMenuPlacement.ShowAtCursor(menu);
         // A click on the tray icon is Connect, as the first macOS action, when macOS would offer it.
         tray.PrimaryActionRequested += () => _ = shell.TriggerAsync("menucontent-button-machine-actiontitle");
-        instance.Activated += () => Dispatcher.Invoke(ShowSettings);
+        // A second launch is the user opening SSM Connect again, as macOS's reopen is.
+        instance.Activated += () => Dispatcher.Invoke(() =>
+        {
+            shell.Launched(explicitLaunch: true);
+            ShowSettings();
+        });
         // After a sleep the helper checks its connections, as macOS does on its wake notification.
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
         UpdateTray();

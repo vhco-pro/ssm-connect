@@ -214,6 +214,13 @@ package struct HelperServices {
             // The shell reports the system's resume, as the macOS app does on NSWorkspace's wake
             // notification: a connected desktop whose tunnel no longer answers reconnects.
             "systemWake": spec("desktop") { _, _ in await self.connection.handleSystemWake(); return [:] },
+            // The shell reports its own launch, as the macOS app delegate does: an explicit launch
+            // restores remembered editor access; a sign-in launch does not. It returns while the
+            // restore runs, so the editor workflow stays free for Cancel Recovery.
+            "appLaunch": spec("app") { arguments, _ in
+                self.editor.onLaunch(explicit: arguments["explicit"] == "true")
+                return ["state": self.editorState]
+            },
             "stopWorkstation": spec("desktop", admit: { _ in try self.requireConnected() }) { _, events in
                 try await self.stopWorkstation(events)
             },
