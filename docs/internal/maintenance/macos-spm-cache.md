@@ -50,8 +50,14 @@ PROPOSAL: Update Required checks and Evidence in docs/internal/maintenance/macos
 
 ### R-2
 
-Pending independent maintenance review after fixing F-01.
+Target: `a017e1386707d2a7d81e06e565cc76d7a1a4f636`
+Model: unknown (model identity explicitly not attested)
+Isolation: procedural (independent read-only subagent)
+
+```text
+NO FINDINGS
+```
 
 ## State
 
-review pending: committed fix awaiting independent maintenance review.
+locally complete: required local checks passed and independent maintenance review R-2 returned NO FINDINGS on `a017e1386707d2a7d81e06e565cc76d7a1a4f636`. Ready for owner push/PR approval and live `macos-26` CI verification.
