@@ -17,7 +17,7 @@ Verification inputs:
 Proposed change: Remove `restore-keys` from the `&cache_macos_build` anchor in `.github/workflows/ci.yml`, bump the key prefix to `spm-v2-`, and cache `SSMConnectKit/.build` alongside `~/Library/Caches/org.swift.swiftpm` to match `-clonedSourcePackagesDirPath SSMConnectKit/.build` in `scripts/release.sh`.
 Required checks:
 - `python3 -c "import yaml, json; print(json.dumps(yaml.safe_load(open('.github/workflows/ci.yml'))))" | python3 scripts/release/check-ci-graph.py` exits 0.
-- `bash scripts/release/test-release-assets.sh` passes all CI-graph and release-asset checks (the two Linux `dpkg`/`rpmdev-vercmp` version-sorting cases require Linux tools and run on `ubuntu-24.04` in CI).
+- `bash scripts/release/test-release-assets.sh` passes all 40 macOS-compatible checks (all CI-graph and release-asset checks; the 2 prerelease package-version checks at lines 172-173 invoke `packaging/linux/build-packages.sh:31`, whose `${version/-/\~}` parameter expansion requires Bash 4+ on `ubuntu-24.04` in CI rather than macOS `/bin/bash` 3.2.57).
 
 ## Evidence
 
@@ -28,14 +28,29 @@ Observed failure on `main`:
 
 Observed baseline and post-change checks at `9d22ef6be30034628f5ef52292182f2438375271` (working tree before commit):
 - `python3 -c "import yaml, json; print(json.dumps(yaml.safe_load(open('.github/workflows/ci.yml'))))" | python3 scripts/release/check-ci-graph.py`: exited 0 (`CI_GRAPH_OK`).
-- `bash scripts/release/test-release-assets.sh`: 39 checks passed (all CI-graph and release-asset checks); 2 Linux package version-sorting checks failed locally on macOS because `dpkg` and `rpmdev-vercmp` are not installed on macOS.
+- `bash scripts/release/test-release-assets.sh`: 40 of 42 checks passed (all CI-graph and release-asset checks); 2 prerelease package-version checks failed locally on macOS because `/bin/bash` 3.2.57 expands `${version/-/\~}` in `packaging/linux/build-packages.sh:31` with a literal backslash (`0.0.0\~t28.7`), whereas `ubuntu-24.04` in CI runs Bash 4+.
 - Live GitHub Actions execution on `macos-26` is unrun locally and will be observed when CI runs on the pushed branch/PR.
 
 ## Reviews
 
 ### R-1
 
-Pending independent maintenance review.
+Target: `adf605ac472f37b8c51b579bd64f448556608edc`
+Model: unknown (model identity explicitly not attested)
+Isolation: procedural (independent read-only subagent)
+
+```text
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: docs/internal/maintenance/macos-spm-cache.md (Definition: Required checks; Evidence)
+EVIDENCE: docs/internal/maintenance/macos-spm-cache.md:20 and :31 claim that two checks in scripts/release/test-release-assets.sh fail on macOS because dpkg and rpmdev-vercmp are not installed, and report 39 passed plus 2 failed (41 total). At adf605ac472f37b8c51b579bd64f448556608edc, scripts/release/test-release-assets.sh never invokes dpkg or rpmdev-vercmp and contains 42 check assertions; lines 172-173 invoke packaging/linux/build-packages.sh:31 (`package_version="${version/-/\~}"`), which expands to `0.0.0\~t28.7` under macOS /bin/bash 3.2.57 instead of `0.0.0~t28.7` (Bash 4+ on ubuntu-24.04).
+PROPOSAL: Update Required checks and Evidence in docs/internal/maintenance/macos-spm-cache.md to state the actual failure cause (Bash 3.2 tilde escaping in packaging/linux/build-packages.sh:31 when run on macOS) and the actual pass/fail count out of 42 checks, then commit and re-review.
+```
+
+### R-2
+
+Pending independent maintenance review after fixing F-01.
 
 ## State
 
