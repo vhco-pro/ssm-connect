@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after R-8; awaiting independent spec review and renewed owner acceptance."
+status_description: "Revised after R-9; awaiting independent spec review and renewed owner acceptance."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
@@ -63,8 +63,13 @@ and a renewed acceptance. Since that acceptance: `--profile` uses the app's last
 only warns when its attached file has changed or cannot be used, while `--profile-file` reads the
 file as it is now; the CLI alone picks the SSO cache entry with the latest expiry; the CLI trusts
 only its own known-hosts file; startup also ends on owner death; and artifacts are proven before
-merge by a preview prerelease, with signing and store publication checked on the first release. Acceptance would authorize task planning and implementation on a feature
-branch, not release, merge or live workstation access.
+merge by a preview prerelease, with signing and store publication checked on the first release.
+Every failure or cancellation of `shell` and `exec` exits 255, so codes 0 to 254 always come from
+the remote command; `profiles` reports a missing store as an empty list and an unreadable one as an
+error. The Homebrew formula needs a separate PR in the `vhco-pro/homebrew-tap` repository, merged
+by the owner before the first release with the CLI. Acceptance would authorize task planning,
+implementation on a feature branch and opening that tap PR, not release, merge or live workstation
+access.
 
 ### Background
 
@@ -205,8 +210,11 @@ be distinguished from SSH failure using the process exit code alone. The CLI pre
 behavior and documents 255 as ambiguous; it never reports it as success. Like `ssh` itself, `shell`
 and `exec` exit 255 for every failure the CLI generates, including usage errors, refusals before any
 AWS call, SSO, AWS and resolution failures, a stopped workstation and the unknown outcome after a
-transport drop. Exit codes 0 to 254 therefore only ever come from the remote command, and an exit
-other than 255 means the command ran. `profiles` exits 0 on success and 1 on failure.
+transport drop, and cancellation by SIGINT, SIGTERM or Windows Ctrl-C before or after dispatch.
+Exit codes 0 to 254 therefore only ever come from the remote command, and an exit other than 255
+means the command ran. `profiles` exits 0 on success and 1 on failure. swift-argument-parser exits
+64 on usage and validation errors by default; the CLI maps parser errors to these codes instead, and
+an error that belongs to no subcommand, such as a missing or unknown subcommand, exits 255.
 
 Once a command has been dispatched, the CLI never replays it, as OpenSSH does not. A transport
 failure after dispatch can leave the remote outcome unknown; the diagnostic says so, and the caller
@@ -340,8 +348,8 @@ When the workstation is stopped, the CLI reports that state and exits without st
 | Criterion | Proof |
 | --- | --- |
 | AC-01 | On each supported platform without a graphical session, VS Code or DCV, use a local profile and a portable file against an explicitly authorized test workstation; verify interactive input, output, resize and mapped user. |
-| AC-02 | On each supported platform run a command with distinct stdout and stderr and exit codes 0, 7 and 255; separately induce an SSH failure and verify both 255 outcomes are treated as ambiguous. Test spaces, quotes and Unicode without local shell evaluation; verify `exec -- ""` fails before any AWS call and never opens a shell. Drop the transport after a command has written a remote marker but before its exit status arrives; verify exit 255, an unknown-outcome diagnostic and exactly one marker. Verify a usage error, an empty command, expired SSO, an ambiguous profile and a stopped workstation each exit 255. |
-| AC-03 | Per-platform tests use missing dependencies, expired SSO, denied authorization, duplicate names, an unknown profile, a malformed `--profile-file` and an unloadable local profile; assert no AWS call for preflight failures, no browser launch, no `RegisterClient`, `StartDeviceAuthorization` or device-code `CreateToken` call, nonzero results and no seeded secrets in output or state. Cover a missing token, an expired token without refresh and a rejected refresh, and verify a refreshable token is renewed silently. Seed an older matching cache file beside a newer AWS CLI session-name file, in both directory orders or with names that force the older file first; verify the newer token is used. With the newer entry expired but refreshable, verify the refreshed token is written to the file that was read and the other file is byte-identical. Verify an external `aws sso login` on the same headless host restores access without copying files. Verify the app and editor proxy still select the first match through their existing paths. Verify the app's real profile store is read without modifying its selection and the JSON profile listing has only the documented fields. |
+| AC-02 | On each supported platform run a command with distinct stdout and stderr and exit codes 0, 7 and 255; separately induce an SSH failure and verify both 255 outcomes are treated as ambiguous. Test spaces, quotes and Unicode without local shell evaluation; verify `exec -- ""` fails before any AWS call and never opens a shell. Drop the transport after a command has written a remote marker but before its exit status arrives; verify exit 255, an unknown-outcome diagnostic and exactly one marker. Verify a usage error, an empty command, expired SSO, an ambiguous profile, a stopped workstation, a missing or unknown subcommand, and cancellation by SIGINT or SIGTERM (Ctrl-C on Windows) before and after dispatch each exit 255. |
+| AC-03 | Per-platform tests use missing dependencies, expired SSO, denied authorization, duplicate names, an unknown profile, a malformed `--profile-file` and an unloadable local profile; assert no AWS call for preflight failures, no browser launch, no `RegisterClient`, `StartDeviceAuthorization` or device-code `CreateToken` call, exit 255 from both `shell` and `exec` for every case, and no seeded secrets in output or state. Cover a missing token, an expired token without refresh and a rejected refresh, and verify a refreshable token is renewed silently. Seed an older matching cache file beside a newer AWS CLI session-name file, in both directory orders or with names that force the older file first; verify the newer token is used. With the newer entry expired but refreshable, verify the refreshed token is written to the file that was read and the other file is byte-identical. Verify an external `aws sso login` on the same headless host restores access without copying files. Verify the app and editor proxy still select the first match through their existing paths. Verify the app's real profile store is read without modifying its selection and the JSON profile listing has only the documented fields. |
 | AC-04 | With fake AWS and SSH services, verify account, selector, user and per-channel key authorization; refuse no match, several matches and a stopped instance beside a running replacement as ambiguous, and a changed host key for the same instance even when a system known-hosts file trusts it, and follow a replaced instance with first-use trust for its own ID. Seed user and system SSH configuration with a `ControlMaster`/`ControlPath` and a live master for the same host alias; verify the CLI ignores them and each invocation authorizes its own channel. Repeat SSH-over-SSM on each supported platform against an authorized disposable workstation. |
 | AC-05 | Automated concurrent-session tests and an authorized integration scenario on each supported platform keep two CLI sessions and one existing GUI/editor session alive while each CLI session is stopped in turn. |
 | AC-06 | Tests inject cancellation and failures before and after each resource creation; verify owner checks, cleanup and another session's retained files and transport. On each supported platform, force-kill the real foreground CLI process during a shell, a command and a stalled authorization or `StartSession`; verify SSH and plugin children end within six seconds, a new channel through the dead owner's lease is refused, the next run removes the leftover key directory, and another CLI session and the GUI/editor session stay usable. |
