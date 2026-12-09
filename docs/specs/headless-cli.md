@@ -374,6 +374,7 @@ None.
 | 2026-12-09 | R-6 | spec | `e0a3f00efd42541342cc9fb91c2fab10d29c930b` | claude-opus-5.5 | procedural | One blocking contradiction, one should-fix finding and one nit. |
 | 2026-12-09 | R-7 | spec | `e66d89375f44337b91ce1189f077fa31a0456ee4` | claude-opus-5.5 | procedural | One should-fix finding and one nit. |
 | 2026-12-09 | R-8 | spec | `8b3deab4e0dc49a3dff7d36c89282b738ae4eab1` | unknown | procedural | Four should-fix findings and one nit; model identity not attested. |
+| 2026-12-09 | R-9 | spec | `4cebeef9a6e202268aa6702620a9ceef02a97310` | unknown | procedural | Two should-fix findings and two nits; model identity not attested. |
 
 ### R-1
 
@@ -602,6 +603,41 @@ SEVERITY: nit
 WHERE: Acceptance Criteria / AC-08
 EVIDENCE: The R-7 revision widened Design (lines 152-157) and AC-13 to cover an attached file that is "unavailable, malformed, invalid or has a changed document identity". AC-08 still requires documentation only of "attached profile files with unapplied or unavailable changes".
 PROPOSAL: Align AC-08's wording with AC-13 so that help covers malformed, invalid and changed-identity attached files.
+
+### R-9
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Test Plan / AC-03 (line 344); Acceptance Criteria / AC-03 (line 326); Design / Interface and authentication, lines 205-209 and 228; Design / Lifetime and failures, lines 277-278; Test Plan / AC-02 (line 343)
+EVIDENCE: The R-8 F-01 revision changed AC-03 to "produce actionable failures, exiting 255 from `shell` and `exec`". The AC-03 Test Plan row still asserts only "nonzero results" for missing dependencies, denied authorization, duplicate names, an unknown profile, a malformed `--profile-file` and an unloadable local profile. The AC-02 row asserts exit 255 only for "a usage error, an empty command, expired SSO, an ambiguous profile and a stopped workstation". Suppose an implementation exits 1 on denied AWS authorization, a missing Session Manager plugin, an unknown profile or an invalid `--profile-file`. It passes every row, yet it breaks the Design's promise that "an exit other than 255 means the command ran". That promise is the retry-safety signal that R-8 F-01 asked for.
+PROPOSAL: In the AC-03 row, replace "nonzero results" with exit 255 from `shell` and `exec` for every listed failure case. Alternatively, extend the AC-02 row's 255 list to cover missing dependencies, denied authorization, an unknown profile, an invalid `--profile-file` and an unloadable local profile.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, lines 205-209; Design / Lifetime and failures, lines 275-278; Acceptance Criteria / AC-02 and AC-06; Test Plan / AC-02 and AC-06
+EVIDENCE: Design says `shell` and `exec` "exit 255 for every failure the CLI generates" and lists usage errors, pre-AWS refusals, SSO, AWS and resolution failures, a stopped workstation and an unknown outcome. It concludes that "Exit codes 0 to 254 therefore only ever come from the remote command, and an exit other than 255 means the command ran". Cancellation is not on the list. AC-06 requires the CLI to close owned processes and remove its own material when cancelled, so the CLI must catch SIGINT, SIGTERM or Windows Ctrl-C and then choose its own exit code. Some implementers will pick the conventional 130 or 143, and others will pick 255. An agent that hits its timeout and cancels `exec` before dispatch would then see 130 or 143, and the document says that means the command ran. No proof row checks the exit code of a cancelled invocation.
+PROPOSAL: State the exit code for a cancelled `shell` or `exec`, before and after dispatch, in a way that keeps the 0 to 254 guarantee. For example, use 255 for any cancellation the CLI handles. Assert it in the AC-02 or AC-06 row.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: nit
+WHERE: Design / Interface and authentication, lines 132-136 and 205-209; Test Plan / AC-02
+EVIDENCE: Design requires swift-argument-parser for parsing and validation. That library's default exit for a validation or usage error is `ExitCode.validationFailure` (64, EX_USAGE), not 255 or 1. The document requires 255 for `shell` and `exec` usage errors and 1 for `profiles` failures, but does not say the parser's default must be overridden. It also leaves the exit code undefined for errors that belong to no subcommand, such as no subcommand, an unknown subcommand, or a bad global `--ascii` placement.
+PROPOSAL: Note that the CLI maps parser errors to the documented codes instead of the library default. Name the exit code for top-level usage errors.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: Context / Owner summary, lines 47-48 and 62-67
+EVIDENCE: The pinned standard requires the summary to "Explain material changes since the last accepted scope". This revision makes three changes the summary does not mention:
+- Every CLI-generated failure from `shell` and `exec` now exits 255. The summary says only "The CLI keeps OpenSSH's exit-status behavior, including the ambiguity of exit code 255".
+- `profiles` now has a contract that separates a missing store (exit 0, empty list) from an unreadable one (exit 1).
+- The implementer must open a separate PR in `vhco-pro/homebrew-tap`, and it must be merged before the first release (lines 306-312).
+
+The summary's last line still says acceptance authorizes "implementation on a feature branch, not release, merge", so the owner cannot see from it that a change in another repository is part of the work.
+PROPOSAL: Add these three changes to the summary's "Since that acceptance" list. Make clear that the tap PR is in another repository and needs the owner's merge.
 
 ## Sources
 
