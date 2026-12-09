@@ -359,6 +359,7 @@ None.
 | 2026-12-08 | R-5 | spec | `158d73899accbbf541ceffc265b25033a455a7b8` | n/a | n/a | accepted by owner |
 | 2026-12-09 | R-6 | spec | `e0a3f00efd42541342cc9fb91c2fab10d29c930b` | claude-opus-5.5 | procedural | One blocking contradiction, one should-fix finding and one nit. |
 | 2026-12-09 | R-7 | spec | `e66d89375f44337b91ce1189f077fa31a0456ee4` | claude-opus-5.5 | procedural | One should-fix finding and one nit. |
+| 2026-12-09 | R-8 | spec | `8b3deab4e0dc49a3dff7d36c89282b738ae4eab1` | unknown | procedural | Four should-fix findings and one nit; model identity not attested. |
 
 ### R-1
 
@@ -550,6 +551,43 @@ SEVERITY: nit
 WHERE: Context / Owner summary, lines 29-62
 EVIDENCE: The pinned standard says the summary must "Explain material changes since the last accepted scope". The diff from the accepted commit 158d738 adds several outcomes the owner would be re-accepting: AC-13's attached-file behavior, where `--profile` uses the applied profile and warns, and `--profile-file` uses the current file; the CLI-only rule of using the latest-expiry SSO cache entry; known-hosts trust limited to the CLI's own file; and AC-10's split between proof from a preview prerelease and proof from the first default-branch release. The summary names ambiguous-instance refusal and owner death during startup. For the rest it says only "raised gaps that this revision closes", so the owner cannot see from the summary what changed.
 PROPOSAL: Add one or two sentences to the summary listing these changes, especially the attached-file behavior and the CLI-only SSO cache selection.
+
+### R-8
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, lines 199-207; Design / Lifetime and failures, lines 270-271; Acceptance Criteria / AC-02 and AC-03; Test Plan / AC-02 and AC-03
+EVIDENCE: The document defines the exit code of `exec` only for OpenSSH's own result ("OpenSSH returns the remote exit status or 255 on transport failure", line 199). CLI-generated failures only "return nonzero" (line 270), and so do refusals that happen before dispatch, such as expired SSO, an ambiguous profile, an empty command or a stopped workstation (AC-03, AC-11). The unknown-outcome case after a transport drop is also only "nonzero" (Test Plan AC-02). One implementer could exit 1 on an SSO refusal and another 255. With exit 1, an agent cannot tell "the command never ran" from "the remote command ran and returned 1" without parsing stderr. That is the exact retry-safety decision the document leaves to the caller (lines 204-206). No proof row checks the exit code of a CLI-generated failure.
+PROPOSAL: Define the exit codes for CLI-generated failures. For example, use 255 for every CLI failure before or during transport, so that only 0 to 254 can come from a remote command, or document a separate reserved code for failures before dispatch. Assert those codes in the AC-02 and AC-03 rows.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design / Lifetime and failures, artifact table macOS row and line 302; Acceptance Criteria / AC-10; Test Plan / AC-10
+EVIDENCE: The design says "An `ssm-connect-cli` formula in `vhco-pro/homebrew-tap` is bumped from the latest release by that tap's sync job, alongside the cask." The tap's only ssm-connect workflow at its current default branch (`gh api repos/vhco-pro/homebrew-tap/contents/.github/workflows/sync-cask.yml`) bumps only `Casks/ssm-connect.rb`. It runs `exit 0` when the release version already equals the cask version, and under `set -euo pipefail` it downloads `SSMConnect-${VERSION}.zip`. The design therefore needs a change in another repository. A feature branch here cannot deliver that change, and `covers` cannot track it. The document does not say who makes it or when. Adding the formula to the same job without more design has two effects. A formula added after the cask is current is never bumped because of the early exit. A release whose CLI ZIP is missing fails the job and also blocks the cask, which contradicts ci.yml:13 ("a failed platform leaves its asset missing without blocking the others"). `mark-latest` selects only `^SSMConnect-.*\.zip$` (scripts/release/release-assets.sh:27), so the latest release can lack the CLI ZIP.
+PROPOSAL: State that the formula and its sync are a separate change in `vhco-pro/homebrew-tap`, with its owner and its order relative to the first release. Specify that the formula is synced independently of the cask, so that a missing CLI ZIP or an already-current cask neither blocks nor skips either one.
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, lines 213-220; Acceptance Criteria / AC-03; Test Plan / AC-03
+EVIDENCE: The AC-03 row says "Seed an older matching cache file beside a newer AWS CLI session-name file; verify the newer token is used". The existing reader returns the first match in directory order (SSOCacheReader.swift:77-91), and that order depends on the file system. If the newer file happens to come first, a CLI that still uses the first match passes. The design also says "A silent refresh writes back to the file the CLI read" (line 220). However, `SSOCacheReader.update` picks its target through the same first-match `matchingFile` (SSOCacheReader.swift:42-50). An implementation that reuses it would write to a different file, and no row checks the write target. R-6 F-02 asked for the write-back target to be proven.
+PROPOSAL: Run the latest-expiry case with both relative directory orders, or with names that force the older file first. Add a refreshable older-first and newer-second case that asserts the refreshed token is written to the file that was read and that the other file is unchanged.
+
+FINDING: F-04
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, lines 176-181; Acceptance Criteria / AC-12; Test Plan / AC-03 and AC-12
+EVIDENCE: The document says "A missing or unreadable local store is reported explicitly". It does not say whether `profiles` and `profiles --json` then exit nonzero, or exit zero with `{"schema_version":1,"profiles":[]}` and a stderr notice. A missing store is the default state on the motivating host, a Linux tooling server with no GUI (Context / Background), so scripted agents will hit this path first. The pinned terminal-output standard requires an empty result to be kept distinct from work that did not run. Two implementers could ship incompatible JSON contracts. The AC-12 row captures "empty outcomes" but defines no expected exit code or JSON body for a missing or unreadable store.
+PROPOSAL: Specify the exit code and stdout for `profiles` and `profiles --json` when the store is missing and when it is unreadable, kept distinct from an empty store. Assert each case in the AC-12 row.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: nit
+WHERE: Acceptance Criteria / AC-08
+EVIDENCE: The R-7 revision widened Design (lines 152-157) and AC-13 to cover an attached file that is "unavailable, malformed, invalid or has a changed document identity". AC-08 still requires documentation only of "attached profile files with unapplied or unavailable changes".
+PROPOSAL: Align AC-08's wording with AC-13 so that help covers malformed, invalid and changed-identity attached files.
 
 ## Sources
 
