@@ -1,7 +1,8 @@
 ---
-status: planned
-status_description: "Accepted by the owner at R-10; ready for task planning."
+status: in-progress
+status_description: "Implementation under way on feat/headless-cli."
 issue: null
+branch: feat/headless-cli
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
   - LICENSE
