@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after R-7; awaiting independent spec review and renewed owner acceptance."
+status_description: "Revised after R-8; awaiting independent spec review and renewed owner acceptance."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
@@ -176,7 +176,10 @@ The source code lives in a new `SSMConnectCLI` executable target in
 `profiles --json` returns `{"schema_version":1,"profiles":[{"id":"...","name":"..."}]}`.
 The CLI reads the app's actual user-scoped profile store on each platform without changing the
 selected GUI profile. In particular, macOS needs the app's preferences domain, not the CLI
-process's default domain. A missing or unreadable local store is reported explicitly; a portable
+process's default domain. A missing store, the normal state on a host where the app never ran, is
+an empty result: `profiles` exits 0, prints a note that no local profiles exist, and `--json` prints
+`{"schema_version":1,"profiles":[]}`. An unreadable or corrupt store is a failure: `profiles` exits 1
+with a diagnostic on stderr and nothing on stdout, also with `--json`. In either case a portable
 file can still be selected independently. No profile contents or SSO tokens enter the listing.
 
 CLI-generated output follows the terminal-output standard at the repository's pinned docs revision.
@@ -199,7 +202,11 @@ handling differs across platforms.
 OpenSSH returns the remote exit status or 255 on transport failure
 ([ssh(1)](https://man.openbsd.org/ssh.1#EXIT_STATUS)). Consequently a remote exit of 255 cannot
 be distinguished from SSH failure using the process exit code alone. The CLI preserves that
-behavior and documents 255 as ambiguous; it never reports it as success.
+behavior and documents 255 as ambiguous; it never reports it as success. Like `ssh` itself, `shell`
+and `exec` exit 255 for every failure the CLI generates, including usage errors, refusals before any
+AWS call, SSO, AWS and resolution failures, a stopped workstation and the unknown outcome after a
+transport drop. Exit codes 0 to 254 therefore only ever come from the remote command, and an exit
+other than 255 means the command ran. `profiles` exits 0 on success and 1 on failure.
 
 Once a command has been dispatched, the CLI never replays it, as OpenSSH does not. A transport
 failure after dispatch can leave the remote outcome unknown; the diagnostic says so, and the caller
@@ -218,7 +225,7 @@ The existing reader returns the first match in directory order
 (`SSMConnectKit/Sources/SSMConnectAWS/SSOCacheReader.swift:77-91`). Only the CLI uses the
 latest-expiry rule; the app and editor proxy keep their current selection, so GUI behavior does not
 change. A silent refresh writes back to the file the CLI read.
-If authorization needs interaction, exit nonzero and identify the profile and SSO authority to
+If authorization needs interaction, exit 255 and identify the profile and SSO authority to
 refresh; show an AWS CLI session name only when it can be resolved unambiguously from local config.
 Do not open a browser, ask for a password, or start a second authentication workflow.
 Once the session is refreshed, a new invocation can connect. Do not copy tokens or keys, print
@@ -267,8 +274,8 @@ Each run removes leftover key directories whose recorded owner process is no lon
 Not handled: reuse of a killed run's private key by the same OS user within EC2 Instance Connect's
 60-second window (R-3 F-02). On normal exit, cancellation or startup failure it closes owned processes and removes
 its own temporary material. An unexpected owner death must make the lease unusable; a later run
-may clean up only material it can prove is its own. SSH, plugin or AWS failures return nonzero
-and an actionable diagnostic. A remote command's failure is not reported as CLI success.
+may clean up only material it can prove is its own. SSH, plugin or AWS failures return the exit
+code above and an actionable diagnostic. A remote command's failure is not reported as CLI success.
 
 Concurrent invocations must not replace one another's key or lease, and cancellation of one
 must not close the other or an existing GUI/editor session. A profile or target that changes during
@@ -286,7 +293,7 @@ The CLI ships in its own artifacts through the existing release workflow and cha
 
 | Platform | Artifact | Build | Publication and integrity |
 | --- | --- | --- | --- |
-| macOS 14+ arm64 | `ssm-connect-cli-<version>-macos-arm64.zip` | A CLI step beside `scripts/release.sh` | The `macos` job uploads it signed and notarized, and `macos-preview` ad-hoc signed. An `ssm-connect-cli` formula in `vhco-pro/homebrew-tap` is bumped from the latest release by that tap's sync job, alongside the cask. |
+| macOS 14+ arm64 | `ssm-connect-cli-<version>-macos-arm64.zip` | A CLI step beside `scripts/release.sh` | The `macos` job uploads it signed and notarized, and `macos-preview` ad-hoc signed. An `ssm-connect-cli` formula in `vhco-pro/homebrew-tap`, synced as described below. |
 | Windows 11 x64 | `SSMConnectCLI-<version>-x64.msi` | A CLI package beside `packaging/windows/Build-Release.ps1` | The `windows` job uploads it with a SHA-256 file and validates a second WinGet manifest, which the `winget` job submits beside the app's. Unsigned like the app's MSI. |
 | Fedora 43 x86-64 | `ssm-connect-cli-<version>-fedora43-x86_64.rpm` | `packaging/linux/build-packages.sh` | The `linux` job uploads it with a SHA-256 file. |
 | Ubuntu 24.04 amd64 | `ssm-connect-cli-<version>-ubuntu24.04-amd64.deb` | `packaging/linux/build-packages.sh` | The `linux` job uploads it with a SHA-256 file. |
@@ -296,6 +303,13 @@ package or its Qt, WPF or desktop-session dependencies. Each package installs it
 and proxy in a CLI-owned runtime location, such as `/usr/libexec/ssm-connect-cli` on Linux, and
 never replaces the app's runtime files (`packaging/linux/build-packages.sh:117-118`). It must
 include required runtime libraries and notices, and preserve the existing release's signing and integrity checks.
+The Homebrew formula and its sync are a separate change in `vhco-pro/homebrew-tap`, made by this
+feature's implementer as its own PR and merged before the first default-branch release that carries
+the CLI. The tap's existing cask sync exits early when the cask is current and fails when its ZIP is
+missing (`sync-cask.yml` in that repository), and `mark-latest` selects a release by the app's ZIP
+only (`scripts/release/release-assets.sh:20-29`). The formula therefore gets its own sync job that
+finds the newest stable release carrying the CLI ZIP and compares against the formula's own
+version, so a missing CLI ZIP or a current cask neither blocks nor skips the other.
 Before merge, the artifacts are proven through a prerelease from the feature PR with the
 `release:preview` label, which runs the same `windows` and `linux` jobs and the ad-hoc
 `macos-preview` job without publishing to Homebrew or WinGet (`.github/workflows/ci.yml:6-27`).
@@ -308,17 +322,17 @@ When the workstation is stopped, the CLI reports that state and exits without st
 ## Acceptance Criteria
 
 - [ ] AC-01: On each supported platform without a display or editor, a user can select an existing local profile or a validated portable profile and reach the mapped workstation user with an interactive shell.
-- [ ] AC-02: A noninteractive caller can run an explicitly supplied nonempty remote command and receive stdout, stderr and OpenSSH's exit status, with exit code 255 documented as ambiguous; an empty command is refused, and a dispatched command is never replayed automatically.
-- [ ] AC-03: Expired SSO, an ambiguous or unknown profile selection, an invalid `--profile-file`, unavailable dependencies and denied AWS authorization produce actionable nonzero failures without an interactive browser, device authorization or credential disclosure, while a refreshable cached login is renewed silently, the matching cache entry with the latest expiry is used, and an external sign-in restores access on the same host.
+- [ ] AC-02: A noninteractive caller can run an explicitly supplied nonempty remote command and receive stdout, stderr and OpenSSH's exit status, with every CLI-generated failure exiting 255 and exit code 255 documented as ambiguous; an empty command is refused, and a dispatched command is never replayed automatically.
+- [ ] AC-03: Expired SSO, an ambiguous or unknown profile selection, an invalid `--profile-file`, unavailable dependencies and denied AWS authorization produce actionable failures, exiting 255 from `shell` and `exec`, without an interactive browser, device authorization or credential disclosure, while a refreshable cached login is renewed silently, the matching cache entry with the latest expiry is used, and an external sign-in restores access on the same host.
 - [ ] AC-04: The connection uses the profile's account, selector and user through SSH over SSM, with a temporary key, per-instance host-key checking against only the CLI's own known-hosts file and no user, system or shared SSH connection configuration; a replaced instance is followed, a profile matching several instances is refused as ambiguous, and a changed host key for the same instance is refused.
 - [ ] AC-05: Concurrent CLI connections and an existing GUI/editor connection retain independent ownership, and ending one does not disrupt the others.
 - [ ] AC-06: Normal exit, cancellation, failure and owner death end CLI-owned transports within six seconds of the owner ending on a responsive host, and a later run removes a killed run's leftover key, without deleting another session's state.
 - [ ] AC-07: Existing GUI and editor flows and settings remain usable across CLI installation, upgrade and rollback on each supported platform, and the CLI never replaces the app's runtime files.
-- [ ] AC-08: Help and user documentation explain profile selection, shell and command invocation, authentication recovery, host-key and replacement behavior, attached profile files with unapplied or unavailable changes, the `--ascii` option, stopped-workstation refusal, the unknown outcome after a transport failure, and silent SSO refresh.
+- [ ] AC-08: Help and user documentation explain profile selection, shell and command invocation, authentication recovery, host-key and replacement behavior, attached profile files that have unapplied changes or are unavailable, malformed, invalid or have a changed identity, the exit codes, the `--ascii` option, stopped-workstation refusal, the unknown outcome after a transport failure, and silent SSO refresh.
 - [ ] AC-09: CLI use follows the definitions of shell, command and profile in this document.
 - [ ] AC-10: Standalone release artifacts for every supported platform provide a usable CLI and its compatible dependencies without installing the GUI package or a Swift toolchain, proven before merge by a preview prerelease and, for signing and publication, by the first default-branch release.
 - [ ] AC-11: A single matching workstation that is stopped, or in another non-running state, is reported without changing its power state.
-- [ ] AC-12: CLI-generated human output follows the terminal-output standard, and JSON output and remote command bytes are undecorated.
+- [ ] AC-12: CLI-generated human output follows the terminal-output standard, JSON output and remote command bytes are undecorated, and `profiles` keeps a missing store (exit 0, empty list) distinct from an unreadable one (exit 1, no stdout).
 - [ ] AC-13: `--profile` connects with the profile as last applied in the app and warns on stderr when its attached file has an unapplied change or is unavailable, malformed, invalid or has a changed document identity, without applying the change; `--profile-file` uses the file's current contents.
 
 ## Test Plan
@@ -326,17 +340,17 @@ When the workstation is stopped, the CLI reports that state and exits without st
 | Criterion | Proof |
 | --- | --- |
 | AC-01 | On each supported platform without a graphical session, VS Code or DCV, use a local profile and a portable file against an explicitly authorized test workstation; verify interactive input, output, resize and mapped user. |
-| AC-02 | On each supported platform run a command with distinct stdout and stderr and exit codes 0, 7 and 255; separately induce an SSH failure and verify both 255 outcomes are treated as ambiguous. Test spaces, quotes and Unicode without local shell evaluation; verify `exec -- ""` fails before any AWS call and never opens a shell. Drop the transport after a command has written a remote marker but before its exit status arrives; verify a nonzero unknown-outcome diagnostic and exactly one marker. |
-| AC-03 | Per-platform tests use missing dependencies, expired SSO, denied authorization, duplicate names, an unknown profile, a malformed `--profile-file` and an unloadable local profile; assert no AWS call for preflight failures, no browser launch, no `RegisterClient`, `StartDeviceAuthorization` or device-code `CreateToken` call, nonzero results and no seeded secrets in output or state. Cover a missing token, an expired token without refresh and a rejected refresh, and verify a refreshable token is renewed silently. Seed an older matching cache file beside a newer AWS CLI session-name file; verify the newer token is used and an external `aws sso login` on the same headless host restores access without copying files. Verify the app and editor proxy still select the first match through their existing paths. Verify the app's real profile store is read without modifying its selection and the JSON profile listing has only the documented fields. |
+| AC-02 | On each supported platform run a command with distinct stdout and stderr and exit codes 0, 7 and 255; separately induce an SSH failure and verify both 255 outcomes are treated as ambiguous. Test spaces, quotes and Unicode without local shell evaluation; verify `exec -- ""` fails before any AWS call and never opens a shell. Drop the transport after a command has written a remote marker but before its exit status arrives; verify exit 255, an unknown-outcome diagnostic and exactly one marker. Verify a usage error, an empty command, expired SSO, an ambiguous profile and a stopped workstation each exit 255. |
+| AC-03 | Per-platform tests use missing dependencies, expired SSO, denied authorization, duplicate names, an unknown profile, a malformed `--profile-file` and an unloadable local profile; assert no AWS call for preflight failures, no browser launch, no `RegisterClient`, `StartDeviceAuthorization` or device-code `CreateToken` call, nonzero results and no seeded secrets in output or state. Cover a missing token, an expired token without refresh and a rejected refresh, and verify a refreshable token is renewed silently. Seed an older matching cache file beside a newer AWS CLI session-name file, in both directory orders or with names that force the older file first; verify the newer token is used. With the newer entry expired but refreshable, verify the refreshed token is written to the file that was read and the other file is byte-identical. Verify an external `aws sso login` on the same headless host restores access without copying files. Verify the app and editor proxy still select the first match through their existing paths. Verify the app's real profile store is read without modifying its selection and the JSON profile listing has only the documented fields. |
 | AC-04 | With fake AWS and SSH services, verify account, selector, user and per-channel key authorization; refuse no match, several matches and a stopped instance beside a running replacement as ambiguous, and a changed host key for the same instance even when a system known-hosts file trusts it, and follow a replaced instance with first-use trust for its own ID. Seed user and system SSH configuration with a `ControlMaster`/`ControlPath` and a live master for the same host alias; verify the CLI ignores them and each invocation authorizes its own channel. Repeat SSH-over-SSM on each supported platform against an authorized disposable workstation. |
 | AC-05 | Automated concurrent-session tests and an authorized integration scenario on each supported platform keep two CLI sessions and one existing GUI/editor session alive while each CLI session is stopped in turn. |
 | AC-06 | Tests inject cancellation and failures before and after each resource creation; verify owner checks, cleanup and another session's retained files and transport. On each supported platform, force-kill the real foreground CLI process during a shell, a command and a stalled authorization or `StartSession`; verify SSH and plugin children end within six seconds, a new channel through the dead owner's lease is refused, the next run removes the leftover key directory, and another CLI session and the GUI/editor session stay usable. |
 | AC-07 | Native install, upgrade and rollback tests on each supported platform keep a different GUI build installed, preserve seeded GUI settings and an unrelated lease, leave the app's runtime files byte-identical, and open a fresh editor channel after each operation; existing editor and GUI regression suites pass. |
 | AC-08 | Run the documented commands in clean headless environments on each supported platform, including authentication and host-key failure paths, and compare the help with the supported interface. |
 | AC-09 | Check help, documentation and tests use the glossary meanings and distinguish interactive shell from noninteractive command execution. |
-| AC-10 | Before merge, label the feature PR `release:preview`; inspect the four prerelease artifacts' contents and checksums and the validated WinGet manifest, and install each on a clean matching host and run the CLI without Swift or a GUI. After the first default-branch release, verify the macOS ZIP's Developer ID signature and notarization and that the Homebrew formula and submitted WinGet manifest reference the CLI artifacts with matching SHA-256 values. |
-| AC-11 | Use a stopped authorized test workstation and fake AWS services with a single stopped, pending or stopping match; verify a nonzero diagnostic naming the state and that no start operation is requested. |
-| AC-12 | Capture success, failure, skipped and empty outcomes from `profiles` and diagnostics in Unicode and with `--ascii`, on a TTY and redirected, with `NO_COLOR` absent, empty, `0` and `1`; assert plain captures contain no ANSI or cursor bytes, `profiles --json` parses against its schema undecorated, and remote command output is byte-identical. |
+| AC-10 | Before merge, label the feature PR `release:preview`; inspect the four prerelease artifacts' contents and checksums and the validated WinGet manifest, and install each on a clean matching host and run the CLI without Swift or a GUI. After the first default-branch release, verify the macOS ZIP's Developer ID signature and notarization and that the Homebrew formula and submitted WinGet manifest reference the CLI artifacts with matching SHA-256 values. In the tap, run the formula sync against a release without the CLI ZIP and with the cask already current; verify the cask sync still succeeds and the formula is neither failed nor left behind once a CLI ZIP exists. |
+| AC-11 | Use a stopped authorized test workstation and fake AWS services with a single stopped, pending or stopping match; verify exit 255, a diagnostic naming the state and that no start operation is requested. |
+| AC-12 | Capture success, failure, skipped and empty outcomes from `profiles` and diagnostics in Unicode and with `--ascii`, on a TTY and redirected, with `NO_COLOR` absent, empty, `0` and `1`; assert plain captures contain no ANSI or cursor bytes, `profiles --json` parses against its schema undecorated, and remote command output is byte-identical. With no store, verify exit 0 and the empty JSON list; with a corrupt or unreadable store, verify exit 1, a stderr diagnostic and empty stdout, with and without `--json`. |
 | AC-13 | With fake AWS services, attach a profile file, then change it to a different selector without applying it; verify `--profile` resolves the applied selector, exits as the connection does and warns on stderr, the app's store is unchanged, and `--profile-file` resolves the edited selector. Make the file unavailable, then malformed, then valid with a different document identity; verify `--profile` warns and still resolves the applied selector each time. |
 
 ## Tasks
