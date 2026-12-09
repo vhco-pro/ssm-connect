@@ -352,6 +352,7 @@ None.
 | 2026-12-08 | R-5 | spec | `158d73899accbbf541ceffc265b25033a455a7b8` | gpt-6.1-sol | procedural | No findings. |
 | 2026-12-08 | R-5 | spec | `158d73899accbbf541ceffc265b25033a455a7b8` | n/a | n/a | accepted by owner |
 | 2026-12-09 | R-6 | spec | `e0a3f00efd42541342cc9fb91c2fab10d29c930b` | claude-opus-5.5 | procedural | One blocking contradiction, one should-fix finding and one nit. |
+| 2026-12-09 | R-7 | spec | `e66d89375f44337b91ce1189f077fa31a0456ee4` | claude-opus-5.5 | procedural | One should-fix finding and one nit. |
 
 ### R-1
 
@@ -527,6 +528,22 @@ SEVERITY: nit
 WHERE: Context / Owner summary, lines 57-59
 EVIDENCE: The summary reports an observed result: "Swift 6.4.2 runs on the tooling server through the project's Linux build images, and the existing test suite passes there". It cites no command or output. The pinned standard requires Context claims to cite "a `file:line`, or a command and its output". The images exist (`docker images` lists `swift:6.4.2-noble` and `ssm-connect-swift:6.4.2-fedora43`; packaging/linux/build-packages.sh:72-75), but nothing in the document records the test run.
 PROPOSAL: Cite the command that ran the suite, for example `scripts/linux/test-in-containers.sh`, with the commit and the observed result. Otherwise describe the claim as unverified.
+
+### R-7
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design / Interface and authentication, lines 146-153; Acceptance Criteria / AC-03, AC-08 and AC-13; Test Plan / AC-03 and AC-13
+EVIDENCE: AC-13 covers only an attached file that "has an unapplied change or is unavailable". In that case `--profile` connects with the applied profile and warns. AC-03 says "ambiguous or invalid profiles ... produce actionable nonzero failures", and its Test Plan row seeds "malformed files" and asserts "nonzero results". Design says "Ambiguous or invalid selections fail without contacting AWS". The document never says which rule covers an attached file that is still readable but has become malformed or fails validation, or whose document identity has changed. The app treats all of these cases like an unavailable file. ProfileStore.swift:307-316 records "Profile file unavailable or invalid ... Existing access was retained" when the read or validation fails, and also when `current.document.id` no longer matches. README.md:137 says "A missing, invalid or read-only source keeps the last good profile". So one implementer could fail nonzero under AC-03 while another warns and connects under AC-13. No proof row covers a malformed attached file or one whose identity changed. The R-6 F-01 revision introduced AC-13 and left this boundary open.
+PROPOSAL: Say in Design and AC-13 that an attached file that is invalid, malformed or has a changed document identity is handled like an unavailable one: warn and connect with the applied profile, as the app does. Limit AC-03's "invalid profiles" to `--profile-file` and to local profiles that cannot be applied. Add a malformed attached file and an attached file with a changed identity to the AC-13 proof.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: Context / Owner summary, lines 29-62
+EVIDENCE: The pinned standard says the summary must "Explain material changes since the last accepted scope". The diff from the accepted commit 158d738 adds several outcomes the owner would be re-accepting: AC-13's attached-file behavior, where `--profile` uses the applied profile and warns, and `--profile-file` uses the current file; the CLI-only rule of using the latest-expiry SSO cache entry; known-hosts trust limited to the CLI's own file; and AC-10's split between proof from a preview prerelease and proof from the first default-branch release. The summary names ambiguous-instance refusal and owner death during startup. For the rest it says only "raised gaps that this revision closes", so the owner cannot see from the summary what changed.
+PROPOSAL: Add one or two sentences to the summary listing these changes, especially the attached-file behavior and the CLI-only SSO cache selection.
 
 ## Sources
 
