@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after R-9; awaiting independent spec review and renewed owner acceptance."
+status_description: "Spec review R-10 has only a nit; awaiting renewed owner acceptance."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
@@ -383,6 +383,7 @@ None.
 | 2026-12-09 | R-7 | spec | `e66d89375f44337b91ce1189f077fa31a0456ee4` | claude-opus-5.5 | procedural | One should-fix finding and one nit. |
 | 2026-12-09 | R-8 | spec | `8b3deab4e0dc49a3dff7d36c89282b738ae4eab1` | unknown | procedural | Four should-fix findings and one nit; model identity not attested. |
 | 2026-12-09 | R-9 | spec | `4cebeef9a6e202268aa6702620a9ceef02a97310` | unknown | procedural | Two should-fix findings and two nits; model identity not attested. |
+| 2026-12-09 | R-10 | spec | `918173a1b143ead5e5019f250cc2159c99e740b4` | unknown | procedural | One nit; model identity not attested. |
 
 ### R-1
 
@@ -646,6 +647,15 @@ EVIDENCE: The pinned standard requires the summary to "Explain material changes 
 
 The summary's last line still says acceptance authorizes "implementation on a feature branch, not release, merge", so the owner cannot see from it that a change in another repository is part of the work.
 PROPOSAL: Add these three changes to the summary's "Since that acceptance" list. Make clear that the tap PR is in another repository and needs the owner's merge.
+
+### R-10
+
+FINDING: F-01
+KIND: factual
+SEVERITY: nit
+WHERE: Acceptance Criteria / AC-02 (line 333); Design / Interface and authentication, lines 210-217; Context / Owner summary, lines 67-68; Test Plan / AC-02 (line 351)
+EVIDENCE: The R-9 F-02 revision made Design say that `shell` and `exec` exit 255 for "cancellation by SIGINT, SIGTERM or Windows Ctrl-C before or after dispatch" (lines 213-214). The summary says "Every failure or cancellation of `shell` and `exec` exits 255" (line 67), and the AC-02 row checks "cancellation by SIGINT or SIGTERM (Ctrl-C on Windows) before and after dispatch each exit 255". AC-02 itself still says only "with every CLI-generated failure exiting 255". A cancellation the caller requests is not plainly a failure, so the criterion is narrower than the guarantee that Design and the proof row enforce.
+PROPOSAL: Change AC-02 to "with every CLI-generated failure or cancellation exiting 255" so the criterion matches Design and its proof row.
 
 ## Sources
 
