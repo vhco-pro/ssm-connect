@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Spec review R-10 has only a nit; awaiting renewed owner acceptance."
+status: planned
+status_description: "Accepted by the owner at R-10; ready for task planning."
 issue: null
 goal: "Open an authenticated workstation shell or run a command from a headless macOS, Windows or Linux client."
 covers:
@@ -384,6 +384,7 @@ None.
 | 2026-12-09 | R-8 | spec | `8b3deab4e0dc49a3dff7d36c89282b738ae4eab1` | unknown | procedural | Four should-fix findings and one nit; model identity not attested. |
 | 2026-12-09 | R-9 | spec | `4cebeef9a6e202268aa6702620a9ceef02a97310` | unknown | procedural | Two should-fix findings and two nits; model identity not attested. |
 | 2026-12-09 | R-10 | spec | `918173a1b143ead5e5019f250cc2159c99e740b4` | unknown | procedural | One nit; model identity not attested. |
+| 2026-12-09 | R-10 | spec | `918173a1b143ead5e5019f250cc2159c99e740b4` | n/a | n/a | accepted by owner |
 
 ### R-1
 
