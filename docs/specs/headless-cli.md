@@ -349,6 +349,7 @@ None.
 | 2026-12-08 | R-4 | spec | `9691542be437bd426d6f724b19eff05e0be7b061` | gpt-6.1-sol | procedural | One blocking coverage finding and two nits. |
 | 2026-12-08 | R-5 | spec | `158d73899accbbf541ceffc265b25033a455a7b8` | gpt-6.1-sol | procedural | No findings. |
 | 2026-12-08 | R-5 | spec | `158d73899accbbf541ceffc265b25033a455a7b8` | n/a | n/a | accepted by owner |
+| 2026-12-09 | R-6 | spec | `e0a3f00efd42541342cc9fb91c2fab10d29c930b` | claude-opus-5.5 | procedural | One blocking contradiction, one should-fix finding and one nit. |
 
 ### R-1
 
@@ -501,6 +502,29 @@ PROPOSAL: Add both sources with their supported claims.
 ### R-5
 
 NO FINDINGS
+
+### R-6
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Acceptance Criteria / AC-03; Design / Interface and authentication, lines 146-151; Acceptance Criteria / AC-08; Test Plan / AC-03
+EVIDENCE: AC-03 (line 306) says "Expired SSO, ambiguous or invalid profiles, a pending or unavailable attached profile file, unavailable dependencies and denied AWS authorization produce actionable nonzero failures". Design says something different at lines 148-151: "an unapplied change or an unavailable file does not change the target: the CLI connects with the applied profile, never applies the change, and warns on stderr". The AC-03 Test Plan row agrees with Design: "verify `--profile` connects with the applied selector and warns ... and an unavailable file warns without changing the target". So an implementation that follows Design and the Test Plan connects successfully and fails AC-03, and an implementation that meets AC-03 contradicts Design. This revision introduced the contradiction (diff since 158d738 adds "a pending or unavailable attached profile file," to AC-03).
+PROPOSAL: Take the attached-file case out of AC-03's list of nonzero failures. State it as its own outcome instead, for example that `--profile` connects with the applied profile and warns on stderr when its attached file has a pending change or is unavailable.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Context / Owner summary, lines 50-51; Scope, lines 115-116; Design / Interface and authentication, lines 208-214; Acceptance Criteria / AC-03 and AC-07; Test Plan / AC-03 and AC-07
+EVIDENCE: Scope makes one exception to unchanged GUI behavior: "the shared SSO cache reader picks the matching token with the latest expiry instead of the first in directory order". Design says "the shared reader changes to this rule, so the app and editor proxy gain the same choice". The current reader returns the first match (SSOCacheReader.swift:77-91), and `update()` also goes through `matchingFile`, so the change also moves where the app's refresh and sign-in writes land. Only the CLI checks this rule: the AC-03 row says "Seed an older matching cache file beside a newer AWS CLI session-name file; verify the newer token is used". No criterion or proof covers the app or editor proxy. An implementation that picks the latest expiry only inside the CLI would pass every row while the owner summary's statement "all entry points use the one with the latest expiry" is false. Nothing checks the intended change to GUI behavior either.
+PROPOSAL: Choose one. Either state the shared-reader change as an end state, for example in AC-03 or AC-07, and prove it through the shared reader with the app and editor proxy paths, including which file a refresh writes back to. Or confine the rule to the CLI and remove the claims about the app and editor proxy.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: nit
+WHERE: Context / Owner summary, lines 57-59
+EVIDENCE: The summary reports an observed result: "Swift 6.4.2 runs on the tooling server through the project's Linux build images, and the existing test suite passes there". It cites no command or output. The pinned standard requires Context claims to cite "a `file:line`, or a command and its output". The images exist (`docker images` lists `swift:6.4.2-noble` and `ssm-connect-swift:6.4.2-fedora43`; packaging/linux/build-packages.sh:72-75), but nothing in the document records the test run.
+PROPOSAL: Cite the command that ran the suite, for example `scripts/linux/test-in-containers.sh`, with the commit and the observed result. Otherwise describe the claim as unverified.
 
 ## Sources
 
