@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised draft for #59 applying R-2 findings; pending R-3 spec review and owner decisions."
+status_description: "Reviewed draft for #59 (R-3 clean, NO FINDINGS); ready for owner acceptance and Q1."
 issue: https://github.com/vhco-pro/ssm-connect/issues/59
 goal: "Web forwards remember each profile's desired on/off state across relaunches, keep retrying transient startup and runtime failures with bounded backoff, and resume automatically after sign-in."
 covers:
@@ -32,7 +32,7 @@ This feature makes web forwards self-healing while respecting the user's explici
 - Expired sign-in keeps `state == .starting` with `waitingForSignIn = true` (preserving shell compatibility), detects `.signInRequired` immediately without waiting 5 minutes, and resumes automatically after the next successful sign-in.
 - Retry and sign-in status reuse the existing `recoveryMessage` / `errorMessage` properties (`web.recoveryMessage` and `web.error` in `HelperRuntime.details()`), and `followWeb(events)` (shared by `startWebForwards` and `applyWebChanges`) releases the `"web"` workflow lock once attempt 1 enters backoff or sign-in wait so `stopWebForwards` always works immediately.
 
-No new external services or dependencies are added. R-2 spec review raised 1 blocking, 2 should-fix and 1 nit finding, all applied in this revision; R-3 re-review is pending. All checks in the Test Plan are planned unit and workflow tests using fake timers and fake auth/tunnel providers. Acceptance authorizes task breakdown and implementation on a feature branch; shipping and merging remain separate approvals.
+No new external services or dependencies are added. R-3 spec review at `7add2a2` returned `NO FINDINGS`. All checks in the Test Plan are planned unit and workflow tests using fake timers and fake auth/tunnel providers. Acceptance authorizes task breakdown and implementation on a feature branch; shipping and merging remain separate approvals.
 
 ### Background
 
@@ -150,6 +150,7 @@ None yet; written once the document is planned.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-18 | R-1 | spec | `c66179b` | unknown | procedural | 4 blocking, 3 should-fix; model identity not attested |
 | 2026-12-18 | R-2 | spec | `d68f020` | unknown | procedural | 1 blocking, 2 should-fix, 1 nit; model identity not attested |
+| 2026-12-18 | R-3 | spec | `7add2a2` | unknown | procedural | NO FINDINGS; model identity not attested |
 
 ### R-1
 
@@ -231,6 +232,10 @@ SEVERITY: nit
 WHERE: Design (Sign-in expiry and resume)
 EVIDENCE: Traces to the R-1 F-02 revision. Design (line 99) states that the `AuthorizationSession` observer hook is invoked "whenever interactive sign-in transitions to `.signedIn`." In `SSMConnectKit/Sources/SSMConnectWorkflow/AuthorizationSession.swift:7-10,243`, `AuthorizationSession.Status` has no `.signedIn` case; the signed-in state is `.ready`, which is also reached by `retry()` or `refreshIfNeeded`.
 PROPOSAL: Replace `.signedIn` with `.ready` and note that the observer fires on any transition to `.ready` (including interactive sign-in and manual retry).
+
+### R-3
+
+NO FINDINGS
 
 ## Sources
 
