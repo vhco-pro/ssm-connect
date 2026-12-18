@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised draft for #59 applying R-1 findings; pending R-2 spec review and owner decisions."
+status_description: "Revised draft for #59 applying R-2 findings; pending R-3 spec review and owner decisions."
 issue: https://github.com/vhco-pro/ssm-connect/issues/59
 goal: "Web forwards remember each profile's desired on/off state across relaunches, keep retrying transient startup and runtime failures with bounded backoff, and resume automatically after sign-in."
 covers:
@@ -30,9 +30,9 @@ This feature makes web forwards self-healing while respecting the user's explici
 - Transient failures on both initial startup and mid-session drops retry with exponential backoff capped at a 2-minute ceiling (an initializer parameter on `WebForwardsStateMachine`, not a persisted setting) instead of stopping after 1 failed start or 3 drops. The existing 30-minute `recoveryBudget` applies only to workstation readiness waits, not overnight transport retries.
 - Configuration errors, key-push failures, refused permissions and terminated instances remain terminal and stop immediately in `Error`.
 - Expired sign-in keeps `state == .starting` with `waitingForSignIn = true` (preserving shell compatibility), detects `.signInRequired` immediately without waiting 5 minutes, and resumes automatically after the next successful sign-in.
-- Retry and sign-in status reuse the existing `recoveryMessage` / `errorMessage` properties (`web.recoveryMessage` and `web.error` in `HelperRuntime.details()`), and `startWebForwards` releases the `"web"` workflow lock once attempt 1 enters backoff or sign-in wait so `stopWebForwards` always works immediately.
+- Retry and sign-in status reuse the existing `recoveryMessage` / `errorMessage` properties (`web.recoveryMessage` and `web.error` in `HelperRuntime.details()`), and `followWeb(events)` (shared by `startWebForwards` and `applyWebChanges`) releases the `"web"` workflow lock once attempt 1 enters backoff or sign-in wait so `stopWebForwards` always works immediately.
 
-No new external services or dependencies are added. R-1 spec review raised 4 blocking and 3 should-fix findings, all applied in this revision; R-2 re-review is pending. All checks in the Test Plan are planned unit and workflow tests using fake timers and fake auth/tunnel providers. Acceptance authorizes task breakdown and implementation on a feature branch; shipping and merging remain separate approvals.
+No new external services or dependencies are added. R-2 spec review raised 1 blocking, 2 should-fix and 1 nit finding, all applied in this revision; R-3 re-review is pending. All checks in the Test Plan are planned unit and workflow tests using fake timers and fake auth/tunnel providers. Acceptance authorizes task breakdown and implementation on a feature branch; shipping and merging remain separate approvals.
 
 ### Background
 
@@ -54,9 +54,9 @@ In:
 - Persisting per-profile desired web-forwards state (`desiredOn: Bool`, default `false`) via a small store alongside `EditorRecoveryStore.swift`, injected with `UserDefaults.standard` in `MacOSWorkflow` and `services.keyValues` in `HelperRuntime`.
 - Restoring web forwards in `appLaunch` (explicit launch) and macOS `AppLaunchHandler` when `profile.webForwards?.enabled == true` and `desiredOn == true`.
 - Retrying transient failures on both initial connect and post-drop reconnect using exponential backoff (5s, 10s, 20s, 40s, 80s, capped at `maxReconnectBackoff = .seconds(120)` as an initializer parameter) while `desiredOn == true` and `settings.autoReconnect == true`, scoping `recoveryBudget` (30 minutes) strictly to workstation readiness waits.
-- Preserving immediate terminal `.error` transitions for invalid configuration, `WebForwardsError.keyPushFailed`, terminated instances, missing dependencies (`InstallationChange`, `CapabilityError`), rejected authorization and permission denials.
-- Detecting `.signInRequired` immediately during non-interactive refresh, keeping `state == .starting` with `waitingForSignIn = true`, and automatically resuming via a sign-in completion hook on `AuthorizationSession`.
-- Releasing `startWebForwards`'s `"web"` workflow lock and settling `openBrowser` as soon as attempt 1 enters backoff or sign-in wait, so `stopWebForwards` is never blocked as `"busy"`.
+- Preserving immediate terminal `.error` transitions for invalid configuration, `WebForwardsError.keyPushFailed`, non-`signInRequired` `AuthError` cases (such as `roleAccessDenied`), terminated instances, missing dependencies (`InstallationChange`, `CapabilityError`) and permission denials.
+- Detecting `.signInRequired` and rejected/expired authorization immediately during non-interactive refresh, keeping `state == .starting` with `waitingForSignIn = true`, and automatically resuming via a sign-in completion hook on `AuthorizationSession`.
+- Releasing `followWeb(events)`'s `"web"` workflow lock (shared by `startWebForwards` and `applyWebChanges`) and settling `openBrowser` as soon as attempt 1 enters backoff or sign-in wait, so `stopWebForwards` is never blocked as `"busy"`.
 - Reusing `recoveryMessage` (`"web.recoveryMessage"`) and `errorMessage` (`"web.error"`) for retry/sign-in status and last error, plus `"web.waitingForSignIn"` in `HelperRuntime.details()`.
 
 Out:
@@ -79,30 +79,30 @@ Out:
 In `WebForwardsStateMachine.run` (`WebForwardsStateMachine.swift:172-245`):
 
 - Add initializer parameter `maxReconnectBackoff: Duration = .seconds(120)` (not a persisted `AppSettings` field).
-- Classify errors explicitly:
-  - **Terminal** (immediate `.error`, no retry): `WebForwardsError.invalidConfiguration`, `WebForwardsError.keyPushFailed`, `EC2Error`, `RemoteSSHError` (except `workstationNotReady` when `WorkstationRecoveryReadiness.isPending(error)`), `InstallationChange`, `CapabilityError`, `platform.isRejectedAuthorization(error)`, `platform.isPermissionDenied(error)`.
-  - **Sign-in wait** (`state == .starting`, `waitingForSignIn = true`): `AuthError` sign-in required or `(auth as? AuthorizationSession)?.status == .signInRequired`.
-  - **Workstation readiness wait** (`WorkstationRecoveryReadiness.isPending(error)`): keeps the existing 30-minute `recoveryBudget` deadline and 15-second poll interval (preserving `REBUILD-09` in `WebForwardsStateMachineTests.swift:316-339`).
-  - **Transient retryable** (`WebForwardsError.sshNotReady`, transport/network/timeout errors): retries on both attempt 1 and post-drop reconnects while `settings.autoReconnect` is true, using capped exponential backoff `min(reconnectBackoff * 2^(attempt-1), maxReconnectBackoff)` with no `recoveryBudget` deadline, resetting `attempt = 0` once `.on`.
+- Evaluate caught errors in `WebForwardsStateMachine.run` in this exact order:
+  1. **Workstation readiness wait** (when `recovering` and `WorkstationRecoveryReadiness.isPending(error)`, including `EC2Error.noMatchingInstance` for `REBUILD-04` and `RemoteSSHError.workstationNotReady`): keeps the existing 30-minute `recoveryBudget` deadline and 15-second poll interval (preserving `REBUILD-09` in `WebForwardsStateMachineTests.swift:316-339`).
+  2. **Sign-in wait** (`(error as? AuthError) == .signInRequired`, `(auth as? AuthorizationSession)?.status == .signInRequired`, or `platform.isRejectedAuthorization(error)`): keeps `state == .starting` with `waitingForSignIn = true` and awaits the next sign-in completion.
+  3. **Terminal** (immediate `.error`, no retry): `WebForwardsError.invalidConfiguration`, `WebForwardsError.keyPushFailed`, all remaining `AuthError` cases (such as `roleAccessDenied`, `deviceAuthTimedOut`, `deviceAuthorizationFailed`, `missingRoleCredentials`), remaining `EC2Error` cases, remaining `RemoteSSHError` cases, `InstallationChange`, `CapabilityError`, and `platform.isPermissionDenied(error)`.
+  4. **Transient retryable** (`WebForwardsError.sshNotReady` and other transport/network/timeout errors): retries on both attempt 1 and post-drop reconnects while `settings.autoReconnect` is true, using capped exponential backoff `min(reconnectBackoff * 2^(attempt-1), maxReconnectBackoff)` with no `recoveryBudget` deadline, resetting `attempt = 0` once `.on`.
 - While in backoff, keep `state == .starting`, set `recoveryMessage` to the retry status (such as `Retrying in 20s after: <reason>`) and `errorMessage` to the last error's `localizedDescription`. Clear both on `.on` or `stop()`. `HelperRuntime.details()` continues emitting `"web.recoveryMessage"` and `"web.error"`, and adds `"web.waitingForSignIn"` (`"true"` or `"false"`).
 
 ### Workflow lock release and openBrowser settling
 
 - Expose `isRetryingOrWaiting: Bool` (`waitingForSignIn || attempt > 0`) on `WebForwardsStateMachine`.
-- `HelperRuntime.startWebForwards` (`HelperRuntime.swift:733-745`) exits `follow("web", ...)` as soon as `web.state == .on || web.state == .error || web.isRetryingOrWaiting`, returning the current state and message and releasing the `"web"` workflow lock so `stopWebForwards` is never rejected with `"busy"`.
+- `HelperRuntime.followWeb(events)` (shared by `startWebForwards` at `HelperRuntime.swift:733-745` and `applyWebChanges` at `HelperRuntime.swift:456-476`) exits `follow("web", ...)` as soon as `web.state == .on || web.state == .error || web.state == .off || web.isRetryingOrWaiting`, returning the current state and message and releasing the `"web"` workflow lock so `stopWebForwards` is never rejected with `"busy"`.
 - `WebForwardsStateMachine.openBrowser` (`WebForwardsStateMachine.swift:103-106`) breaks out of its wait loop when `state != .starting || isRetryingOrWaiting`, surfacing `errorMessage ?? recoveryMessage` instead of keeping `isOpeningBrowser = true` during backoff or sign-in wait.
 
 ### Sign-in expiry and resume
 
 - Update `AuthorizationSession` (`SSMConnectKit/Sources/SSMConnectWorkflow/AuthorizationSession.swift`) with:
   1. Immediate non-interactive failure when `startRequest(interactive: false)` sets `status = .signInRequired`, failing pending non-interactive waiters with `AuthError.signInRequired` immediately instead of hanging for `timeouts.authenticate` (300s).
-  2. A lightweight sign-in completion observer hook (callback or `AsyncStream`) invoked whenever interactive sign-in transitions to `.signedIn`.
+  2. A lightweight sign-in completion observer hook (callback or `AsyncStream`) invoked on any transition of `AuthorizationSession.Status` to `.ready` (including interactive sign-in, `retry()` and `refreshIfNeeded`).
 - When `WebForwardsStateMachine.run` catches sign-in required, it keeps `state = .starting`, sets `waitingForSignIn = true`, sets `recoveryMessage = "Waiting for sign-in to resume web forwards."`, and awaits the next sign-in completion event (or cancellation). On sign-in completion, it clears `waitingForSignIn`, resets `attempt = 0`, and retries immediately.
 
 ### Concurrency, partial failure and rollback
 
 - **User stops during backoff or sign-in wait.** `stop()` cancels `task`, persists `desiredOn = false`, clears `waitingForSignIn`, `recoveryMessage` and `errorMessage`, and transitions immediately to `.off`.
-- **Profile switch vs same-profile config edit.** In `WebForwardsStateMachine.apply(profile:settings:)` (`WebForwardsStateMachine.swift:69-91`), same-profile transport edits while `.on` keep staging `pendingProfile`. A profile switch (`profile.id != self.profile.id`) tears down the previous profile's task without clearing its persisted `desiredOn`, awaits `task?.value` before starting, switches `self.profile`, and if the new profile has `desiredOn == true` and `webForwards?.enabled == true`, starts it with `begin(recovering: true)`.
+- **Profile switch vs same-profile config edit.** `WebForwardsStateMachine.apply(profile:settings:)` (`WebForwardsStateMachine.swift:69-91`) stays synchronous. Same-profile transport edits while `.on` keep staging `pendingProfile`. On a profile switch (`profile.id != self.profile.id`), `apply` updates `self.profile` (and clears `pendingProfile`, `pacURL` and `boundTarget`) immediately, cancels the previous task without clearing the old profile's persisted `desiredOn`, and starts a cancellation-tracked handoff task that awaits the previous task's exit before calling `begin(recovering: true)` only if the switched-to profile is still active, enabled and has `desiredOn == true`.
 - **Upgrade and rollback.** New desired-state key defaults to `false` on upgrade; rolling back ignores the stored key safely without corrupting existing settings.
 
 ## Acceptance Criteria
@@ -149,6 +149,7 @@ None yet; written once the document is planned.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-18 | R-1 | spec | `c66179b` | unknown | procedural | 4 blocking, 3 should-fix; model identity not attested |
+| 2026-12-18 | R-2 | spec | `d68f020` | unknown | procedural | 1 blocking, 2 should-fix, 1 nit; model identity not attested |
 
 ### R-1
 
@@ -200,6 +201,36 @@ SEVERITY: should-fix
 WHERE: Context (Owner summary), Scope (In), Design (Retry loop and backoff), Acceptance Criteria (AC-07), Test Plan (AC-07)
 EVIDENCE: `WebForwardsStateMachine` already exposes `recoveryMessage` and `errorMessage` (`WebForwardsStateMachine.swift:10,16`), `HelperRuntime.details()` already emits `web.recoveryMessage` and `web.error` (`HelperRuntime.swift:424-425`), and `SSMConnectKit/Sources/SSMConnectUI/MenuContentView.swift:169-174` renders those properties. The spec introduces `retryMessage`, `lastErrorMessage`, and retry attempt count without specifying whether they replace or supplement existing fields, without naming the exact `HelperRuntime.details()` keys, and without placing `MenuContentView.swift` or the Windows/Linux shells in Scope or `covers` even though Owner summary and Design say the menu displays them. Owner summary also calls the 2-minute backoff ceiling "configurable" without stating whether it is an initializer parameter or a persisted `AppSettings` field.
 PROPOSAL: Name the exact properties on `WebForwardsStateMachine` and keys in `HelperRuntime.details()` (either reusing `recoveryMessage` and `errorMessage` or explicitly scoping UI updates), and state whether `maxBackoff` is an initializer parameter only or an `AppSettings` field.
+
+### R-2
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope (In), Design (Retry loop, backoff and error classification)
+EVIDENCE: Traces to the R-1 F-05 revision. Design lists `platform.isRejectedAuthorization(error)` under Terminal (`docs/specs/web-forwards-auto-recovery.md:83`) above Sign-in wait (line 84), and Scope (In) (line 57) also classifies rejected authorization as terminal. In `SSMConnectKit/Sources/SSMConnectAWS/ClientAuthProvider.swift:159-165`, `ClientAuthProvider.isRejectedAuthorization(_:)` returns `true` for `AuthError.signInRequired` and expired-token `AWSServiceError` values, so evaluating Terminal as written sends `AuthError.signInRequired` into `.error` instead of `waitingForSignIn` and breaks AC-06. In addition, line 83 removes `error is AuthError` from Terminal while `ClientAuthProvider.isPermissionDenied(_:)` (`ClientAuthProvider.swift:167-170`) checks only `AWSServiceError`, leaving `AuthError.roleAccessDenied` (and `deviceAuthTimedOut`, `deviceAuthorizationFailed`, `missingRoleCredentials`) to fall through to transient retries. Line 83 also lists `EC2Error` as Terminal without noting the `WorkstationRecoveryReadiness.isPending(error)` exception for `EC2Error.noMatchingInstance` (`SSMConnectKit/Sources/SSMConnectWorkflow/EditorRecoveryStore.swift:17`), which `REBUILD-04` (`SSMConnectKit/Tests/SSMConnectKitTests/StateMachine/WebForwardsStateMachineTests.swift:270-293`) requires.
+PROPOSAL: Specify the exact evaluation order in `WebForwardsStateMachine.run`: check `WorkstationRecoveryReadiness.isPending(error)` (including `EC2Error.noMatchingInstance`) first when `recovering`, then Sign-in wait (`(error as? AuthError) == .signInRequired`, `(auth as? AuthorizationSession)?.status == .signInRequired`, or `platform.isRejectedAuthorization(error)`), then Terminal (including non-`signInRequired` `AuthError` cases such as `roleAccessDenied`, plus `invalidConfiguration`, `keyPushFailed`, `EC2Error`, `RemoteSSHError`, `InstallationChange`, `CapabilityError`, and `platform.isPermissionDenied(error)`), and treat remaining errors as transient retryable. Update Scope (In) to match.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context (Owner summary), Scope (In), Design (Workflow lock release and openBrowser settling)
+EVIDENCE: Traces to the R-1 F-01 revision. Owner summary (line 33), Scope (In) (line 59), and Design (line 92) specify exiting `follow("web", ...)` on `web.isRetryingOrWaiting` only for `HelperRuntime.startWebForwards` (`SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift:733-745`). `HelperRuntime.applyWebChanges` (`HelperRuntime.swift:456-476`) calls `followWeb(events)` on the same `"web"` workflow and only exits on `.on`, `.error`, or `.off`, so entering backoff or sign-in wait after applying pending changes still holds the `"web"` workflow lock and rejects `stopWebForwards` with `"busy"`.
+PROPOSAL: Apply the same `web.isRetryingOrWaiting` exit condition to `followWeb(events)` (shared by both `startWebForwards` and `applyWebChanges`) so neither command holds the `"web"` workflow lock during backoff or sign-in wait.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design (Concurrency, partial failure and rollback)
+EVIDENCE: Traces to the R-1 F-06 revision. Design (line 105) states that on a profile switch (`profile.id != self.profile.id`), `WebForwardsStateMachine.apply(profile:settings:)` "tears down the previous profile's task without clearing its persisted `desiredOn`, awaits `task?.value` before starting, switches `self.profile`, and if the new profile has `desiredOn == true` and `webForwards?.enabled == true`, starts it with `begin(recovering: true)`." In `SSMConnectKit/Sources/SSMConnectWorkflow/WebForwardsStateMachine.swift:69`, `apply(profile:settings:)` is a synchronous `public func` called synchronously from `HelperRuntime.swift:669` and `MenuContentView.swift:288`. It cannot await `task?.value` before updating `self.profile` without changing its public signature to `async` or leaving `self.profile` stale until an unstructured task finishes, which would also allow rapid profile switches to race.
+PROPOSAL: Specify that `apply(profile:settings:)` stays synchronous, updates `self.profile` (and clears `pendingProfile`, `pacURL`, and `boundTarget`) immediately, cancels the previous task without clearing the old profile's `desiredOn`, and starts a cancellation-tracked handoff task that awaits the previous task's exit before calling `begin(recovering: true)` only if the target profile is still active.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: Design (Sign-in expiry and resume)
+EVIDENCE: Traces to the R-1 F-02 revision. Design (line 99) states that the `AuthorizationSession` observer hook is invoked "whenever interactive sign-in transitions to `.signedIn`." In `SSMConnectKit/Sources/SSMConnectWorkflow/AuthorizationSession.swift:7-10,243`, `AuthorizationSession.Status` has no `.signedIn` case; the signed-in state is `.ready`, which is also reached by `retry()` or `refreshIfNeeded`.
+PROPOSAL: Replace `.signedIn` with `.ready` and note that the observer fires on any transition to `.ready` (including interactive sign-in and manual retry).
 
 ## Sources
 
