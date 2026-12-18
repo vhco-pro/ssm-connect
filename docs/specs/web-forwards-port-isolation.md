@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised draft for #60 applying R-1 findings; pending R-2 spec review and owner decisions."
+status_description: "Reviewed draft for #60 (R-2 clean, 0 blocking; 2 should-fix applied); ready for owner acceptance and Q1."
 issue: https://github.com/vhco-pro/ssm-connect/issues/60
 goal: "A busy local forward port degrades only that named forward and reports the port conflict, while SOCKS and every other available web forward still start and serve traffic."
 covers:
@@ -10,13 +10,14 @@ covers:
   - SSMConnectKit/Sources/SSMConnectMacOS/PluginProcess.swift
   - SSMConnectKit/Sources/SSMConnectMacOS/SSHTunnel.swift
   - SSMConnectKit/Sources/SSMConnectUI/MenuContentView.swift
-  - SSMConnectKit/Sources/SSMConnectHelperCore/ProcessAdapters.swift
-  - SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift
+  - SSMConnectKit/Sources/SSMConnectHelperCore/
   - windows/src/SSMConnect.App/Shell/TrayMenu.cs
   - linux/src/tray.cpp
   - SSMConnectKit/Tests/SSMConnectWorkflowTests/
   - SSMConnectKit/Tests/SSMConnectHelperTests/
-  - SSMConnectKit/Tests/SSMConnectKitTests/StateMachine/WebForwardsStateMachineTests.swift
+  - SSMConnectKit/Tests/SSMConnectKitTests/
+  - windows/tests/SSMConnect.App.Tests/
+  - linux/tests/
 ---
 
 # Plan: Isolate busy local forward ports from SOCKS and other web forwards
@@ -37,7 +38,7 @@ This feature isolates port collisions:
 - A SOCKS port collision still fails web forwards immediately with a clear port-in-use error before any AWS call, because the PAC file routes browser traffic through SOCKS.
 - Unavailable forwards are rechecked on the next reconnect or explicit retry, or on a periodic check if you choose Option B in Q1.
 
-No live AWS, browser or OS elevation is required. Existing single-process SSH transport and PAC generation stay unchanged. R-1 spec review raised 3 blocking and 4 should-fix findings, all applied in this revision; R-2 re-review is pending. All tests in the Test Plan are planned unit and workflow tests using local sockets and fakes. Acceptance authorizes breaking this spec into tasks and implementing it on a feature branch; shipping and merging remain separate approvals.
+No live AWS, browser or OS elevation is required. Existing single-process SSH transport and PAC generation stay unchanged. R-2 spec review returned 0 blocking and 2 should-fix findings, both applied here. All tests in the Test Plan are planned unit and workflow tests using local sockets and fakes. Acceptance authorizes breaking this spec into tasks and implementing it on a feature branch; shipping and merging remain separate approvals.
 
 ### Background
 
@@ -92,7 +93,7 @@ In `WebForwardsStateMachine.establish` (`WebForwardsStateMachine.swift:247-318`)
 
 - `HelperRuntime.details()` (`HelperRuntime.swift:396-428`) keeps `"web.state"` as `State.rawValue` (`"On"`) and adds `"web.unavailableForwards"` containing a JSON-encoded array of `{"name": String, "localPort": Int, "reason": String, "ownerProcess": String?}` (omitted or `"[]"` when empty).
 - `HelperRuntime.openForward` (`HelperRuntime.swift:479-488`) checks `web.unavailableForwards` before opening a URL and returns a `HelperError(code: "portInUse", message: <reason>)` if the requested forward is unavailable.
-- macOS `MenuContentView` (`MenuContentView.swift:179-188`), Windows `TrayMenu` (`TrayMenu.cs:55`) and Linux `tray.cpp` (`tray.cpp:56`) disable any forward present in `unavailableForwards` and display its port-in-use reason instead of opening the colliding local port.
+- macOS `MenuContentView` (`MenuContentView.swift:179-188`), Windows `TrayMenu` (`TrayMenu.cs:55`) and Linux `tray.cpp` (`tray.cpp:56`) render unavailable forwards as disabled status entries even when `openPath` is empty, keeping the `"Open \(forward.name)"` button title unchanged in `MenuContentView` (for `scripts/check-macos-parity.mjs` and `contracts/macos-parity.json`) and showing the port-in-use reason as non-interactive text.
 
 ### Partial failure, races and rollback
 
@@ -145,6 +146,7 @@ None yet; written once the document is planned.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-18 | R-1 | spec | `7329e5c` | unknown | procedural | 3 blocking, 4 should-fix; model identity not attested |
+| 2026-12-18 | R-2 | spec | `72f7aa4` | unknown | procedural | 0 blocking, 2 should-fix; model identity not attested |
 
 ### R-1
 
@@ -196,6 +198,22 @@ SEVERITY: should-fix
 WHERE: Frontmatter (covers)
 EVIDENCE: Frontmatter covers (lines 6-14) lists only SSHArguments.swift and WebForwardsStateMachine.swift under SSMConnectKit/Sources/SSMConnectWorkflow/, omitting SSHAccess.swift (where WebForwardsError is defined at SSMConnectKit/Sources/SSMConnectWorkflow/SSHAccess.swift:4) and any new file defining LocalPortProbing. It also omits SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift (lines 123-146), where WebForwardsStateMachine wires macOS dependencies. Under conventions/feature-documents.md (line 44), covers must list every path whose change can affect the feature.
 PROPOSAL: Update covers to include SSMConnectKit/Sources/SSMConnectWorkflow/ (or SSHAccess.swift and the new port-probing file explicitly) and SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift, along with any UI or platform adapter paths added for F-02 and F-03.
+
+### R-2
+
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design (Helper snapshot, openForward gating and menu UI), Acceptance Criteria (AC-05)
+EVIDENCE: In SSMConnectKit/Sources/SSMConnectDomain/ConnectionProfile.swift:118, LocalForward.openPath is optional and defaults to nil (for example, the "Raw" forward in windows/tests/SSMConnect.App.Tests/ShellDriveThroughTests.cs:340). Today MenuContentView.swift:179-188, TrayMenu.cs:59-68 (via ParityControls.g.cs:25), and tray.cpp:61-68 (via parity_controls.inc:19) skip forwards whose openPath is empty. In addition, scripts/check-macos-parity.mjs checks MenuContentView.swift against contracts/macos-parity.json:344-360, which requires the exact Button title "Open \(forward.name)". Design (line 98) and AC-05 (line 115), added for R-1 F-03, do not state whether unavailable forwards without openPath are shown in the tray menus or whether MenuContentView keeps the "Open \(forward.name)" button title unchanged (displaying the reason in a separate Text row) to stay compliant with scripts/check-macos-parity.mjs.
+PROPOSAL: Specify in Design that tray menus render unavailable forwards as disabled status entries even when openPath is empty, and that MenuContentView keeps the "Open \(forward.name)" button title unchanged while rendering the port-in-use reason as non-interactive text (or updates contracts/macos-parity.json and generated shell control tables if the control title changes).
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter (covers)
+EVIDENCE: Production wiring of HelperServices for Windows and Linux lives in SSMConnectKit/Sources/SSMConnectHelperCore/HelperComposition.swift:110-143 (not HelperRuntime.swift), and the shared tcpConnects helper lives in SSMConnectKit/Sources/SSMConnectHelperCore/ProcessTunnel.swift:100. In addition, Test Plan AC-05 (line 126), added for R-1 F-03, requires shell/UI unit tests for macOS MenuContentView, Windows TrayMenu (windows/tests/SSMConnect.App.Tests/ShellDriveThroughTests.cs:330-352), and Linux tray.cpp (linux/tests/shell_test.cpp), none of which are matched by covers (lines 9-22), which only lists WebForwardsStateMachineTests.swift under SSMConnectKitTests/ and omits HelperComposition.swift, ProcessTunnel.swift, windows/tests/SSMConnect.App.Tests/, and linux/tests/. This traces to the R-1 F-03 and F-07 revisions.
+PROPOSAL: Add SSMConnectKit/Sources/SSMConnectHelperCore/HelperComposition.swift, SSMConnectKit/Sources/SSMConnectHelperCore/ProcessTunnel.swift (or SSMConnectKit/Sources/SSMConnectHelperCore/), windows/tests/SSMConnect.App.Tests/, linux/tests/, and the macOS UI test path under SSMConnectKit/Tests/SSMConnectKitTests/ to covers.
 
 ## Sources
 
