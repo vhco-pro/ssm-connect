@@ -1,17 +1,22 @@
 ---
 status: draft
-status_description: "Initial draft for #60; pending spec review and owner decisions."
+status_description: "Revised draft for #60 applying R-1 findings; pending R-2 spec review and owner decisions."
 issue: https://github.com/vhco-pro/ssm-connect/issues/60
 goal: "A busy local forward port degrades only that named forward and reports the port conflict, while SOCKS and every other available web forward still start and serve traffic."
 covers:
   - SSMConnectKit/Sources/SSMConnectDomain/
-  - SSMConnectKit/Sources/SSMConnectWorkflow/SSHArguments.swift
-  - SSMConnectKit/Sources/SSMConnectWorkflow/WebForwardsStateMachine.swift
+  - SSMConnectKit/Sources/SSMConnectWorkflow/
+  - SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift
+  - SSMConnectKit/Sources/SSMConnectMacOS/PluginProcess.swift
   - SSMConnectKit/Sources/SSMConnectMacOS/SSHTunnel.swift
+  - SSMConnectKit/Sources/SSMConnectUI/MenuContentView.swift
   - SSMConnectKit/Sources/SSMConnectHelperCore/ProcessAdapters.swift
   - SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift
+  - windows/src/SSMConnect.App/Shell/TrayMenu.cs
+  - linux/src/tray.cpp
   - SSMConnectKit/Tests/SSMConnectWorkflowTests/
   - SSMConnectKit/Tests/SSMConnectHelperTests/
+  - SSMConnectKit/Tests/SSMConnectKitTests/StateMachine/WebForwardsStateMachineTests.swift
 ---
 
 # Plan: Isolate busy local forward ports from SOCKS and other web forwards
@@ -26,13 +31,13 @@ When any local forward port in a profile is already bound by another process, su
 
 This feature isolates port collisions:
 
-- Before starting the tunnel, the workflow probes each configured local forward port on `127.0.0.1` and records any port already in use as unavailable, naming the forward and port (and owning process name when the platform can read it without elevation).
+- Right after validating the profile configuration and before authenticating or starting a workstation, the workflow probes each configured local forward port and the SOCKS port on `127.0.0.1` using TCP connect (matching existing port checks in `SystemPortProbe` and `ProcessSSHTunnel`). Any busy local forward is recorded as unavailable with its name, port and owning process name when the platform can read it without elevation.
 - The SSH command omits busy local forwards so SOCKS (`-D`) and all free local forwards (`-L`) still bind and serve traffic.
-- Unavailable forwards appear as unavailable in the state snapshot and tray/menu UI instead of taking the whole web-forwards state to `Error`.
-- A SOCKS port collision still fails web forwards with a clear port-in-use error, because the PAC file routes browser traffic through SOCKS.
-- Unavailable forwards are rechecked on the next reconnect or explicit retry, or on a periodic check if you choose Option A in Q1.
+- Unavailable forwards are exposed in `WebForwardsStateMachine`, in `HelperRuntime.details()` under `"web.unavailableForwards"`, and as disabled/unavailable items in the macOS, Windows and Linux tray menus; `openForward` refuses to open an unavailable forward so users are never routed to the colliding process.
+- A SOCKS port collision still fails web forwards immediately with a clear port-in-use error before any AWS call, because the PAC file routes browser traffic through SOCKS.
+- Unavailable forwards are rechecked on the next reconnect or explicit retry, or on a periodic check if you choose Option B in Q1.
 
-No live AWS, browser or OS elevation is required. Existing single-process SSH transport and PAC generation stay unchanged. Spec review has not run yet; all tests in the Test Plan are planned unit and workflow tests using local sockets and fakes. Acceptance authorizes breaking this spec into tasks and implementing it on a feature branch; shipping and merging remain separate approvals.
+No live AWS, browser or OS elevation is required. Existing single-process SSH transport and PAC generation stay unchanged. R-1 spec review raised 3 blocking and 4 should-fix findings, all applied in this revision; R-2 re-review is pending. All tests in the Test Plan are planned unit and workflow tests using local sockets and fakes. Acceptance authorizes breaking this spec into tasks and implementing it on a feature branch; shipping and merging remain separate approvals.
 
 ### Background
 
@@ -41,17 +46,18 @@ No live AWS, browser or OS elevation is required. Existing single-process SSH tr
 Current state observed in source:
 
 - `SSHArguments.webForwards` passes `-o ExitOnForwardFailure=yes` (`SSMConnectKit/Sources/SSMConnectWorkflow/SSHArguments.swift:43`) together with `-D 127.0.0.1:<socksPort>` (`SSHArguments.swift:46`) and one `-L 127.0.0.1:<localPort>:<remoteHost>:<remotePort>` per local forward (`SSHArguments.swift:47-49`).
-- Both macOS (`SSMConnectKit/Sources/SSMConnectMacOS/SSHTunnel.swift:60`) and the cross-platform helper (`SSMConnectKit/Sources/SSMConnectHelperCore/ProcessAdapters.swift:53`) call `SSHArguments.webForwards` to build the single OpenSSH command.
-- `WebForwardsStateMachine.establish` passes the full `WebForwardsConfiguration` straight into `tunnel.start` (`SSMConnectKit/Sources/SSMConnectWorkflow/WebForwardsStateMachine.swift:315-316`) with no pre-bind port probe and no per-forward availability state (`WebForwardsStateMachine.swift:8-16`).
+- Both macOS (`SSMConnectKit/Sources/SSMConnectMacOS/SSHTunnel.swift:21-26,60`) and the cross-platform helper (`SSMConnectKit/Sources/SSMConnectHelperCore/ProcessAdapters.swift:48-53`) check ports with TCP `connect()` to `127.0.0.1` (`SystemPortProbe.occupant(of:)` in `SSMConnectKit/Sources/SSMConnectMacOS/PluginProcess.swift:108-158` and `ProcessSSHTunnel.start` in `ProcessAdapters.swift:48-50`) and throw `TunnelError.localPortInUse` before launching `ssh`, failing the entire tunnel if any single port is busy.
+- `WebForwardsStateMachine.establish` passes the full `WebForwardsConfiguration` straight into `tunnel.start` (`SSMConnectKit/Sources/SSMConnectWorkflow/WebForwardsStateMachine.swift:315-316`) with no per-forward availability state (`WebForwardsStateMachine.swift:8-16`).
+- `HelperRuntime.details()` (`SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift:396-428`) returns a flat `[String: String]` map with `"web.state"` (`State.rawValue`, such as `"On"`) and `"web.forwards"` (JSON string). Today `MenuContentView.swift:179-188`, `windows/src/SSMConnect.App/Shell/TrayMenu.cs:55`, `linux/src/tray.cpp:56` and `HelperRuntime.openForward` (`HelperRuntime.swift:479-488`) treat every configured forward as openable whenever web forwards are `On`.
 
 ## Scope
 
 In:
 
-- Pre-start local TCP bind probe on `127.0.0.1` for configured local forwards and the SOCKS port through a testable port-probing protocol in `SSMConnectWorkflow`.
+- Pre-start local TCP `connect()` probe to `127.0.0.1:<port>` for configured local forwards and the SOCKS port through a testable `LocalPortProbing` protocol in `SSMConnectWorkflow`, wired from `MacOSWorkflow` (reusing `SystemPortProbe`) and `HelperRuntime` (reusing `ProcessSSHTunnel`'s probe logic).
 - Best-effort owning-process lookup on macOS, Linux and Windows when a port is busy, degrading cleanly to name and port alone if process inspection is unavailable or denied.
-- Filtering busy local forwards out of the `WebForwardsConfiguration` passed to `SSHArguments.webForwards`, while keeping `-o ExitOnForwardFailure=yes` so SOCKS and every selected free forward are still verified by OpenSSH.
-- Exposing per-forward unavailable status (`name`, `localPort`, `reason`, optional `ownerProcess`) on `WebForwardsStateMachine` and in helper status payloads so the UI shows degraded forwards without marking web forwards `Error`.
+- Filtering busy local forwards out of the `WebForwardsConfiguration` passed to `SSHArguments.webForwards`, while keeping `-o ExitOnForwardFailure=yes` and tunnel-level `TunnelError.localPortInUse` checks as a defence-in-depth guard.
+- Exposing per-forward unavailable status on `WebForwardsStateMachine` (`unavailableForwards`) and in `HelperRuntime.details()` under `"web.unavailableForwards"`, gating `HelperRuntime.openForward` against opening unavailable forwards, and rendering unavailable forwards as disabled with their reason in macOS `MenuContentView`, Windows `TrayMenu` and Linux `tray.cpp`.
 - Rechecking unavailable forwards on reconnect or explicit restart (plus optional background recheck depending on Q1).
 
 Out:
@@ -65,45 +71,56 @@ Out:
 
 ### Port probing and process attribution
 
-Add a `LocalPortProbing` protocol in `SSMConnectWorkflow` with a default platform implementation:
+Add a `LocalPortProbing` protocol in `SSMConnectWorkflow` with platform implementations injected by `MacOSWorkflow` (`SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift:123-146`, wrapping `SystemPortProbe.occupant(of:)`) and `HelperRuntime` (sharing the `127.0.0.1` TCP `connect()` helper with `ProcessSSHTunnel`):
 
-- `probe(port: Int) -> PortProbeResult` attempts a non-exclusive bind check on `127.0.0.1:<port>` (closing the probe socket immediately if free) and returns `.available` or `.inUse(ownerProcess: String?)`.
-- Process lookup is strictly best-effort and unprivileged (for example `lsof` or `proc_pidinfo` on macOS/Linux, `GetExtendedTcpTable` on Windows). If lookup fails or returns nothing, `ownerProcess` is `nil` and the message still names the forward and port, such as `Dashboard (Local): port 4466 is already in use`.
+- `probe(port: Int) -> PortProbeResult` attempts a short-timeout TCP `connect()` to `127.0.0.1:<port>` (which reliably detects both `127.0.0.1` and wildcard `0.0.0.0` / dual-stack listeners on macOS, Linux and Windows) and closes the socket immediately. If connect succeeds, it returns `.inUse(ownerProcess: String?)`; if connect fails with connection refused, it returns `.available`.
+- Process lookup is strictly best-effort and unprivileged (reusing `SystemPortProbe.occupant(of:)` on macOS, `ss`/`/proc` on Linux, `GetExtendedTcpTable` on Windows). If lookup fails or returns nothing, `ownerProcess` is `nil` and the message still names the forward and port, such as `Dashboard (Local): port 4466 is already in use`.
 
-### Filtering and SSH startup
+### Filtering, SSH startup and error classification
 
 In `WebForwardsStateMachine.establish` (`WebForwardsStateMachine.swift:247-318`):
 
-1. If `configuration.socksPort` is configured, probe it first. If it is in use, throw a `WebForwardsError.portInUse` naming SOCKS and the port (plus owner process if known) before generating SSH keys or opening an SSM session.
-2. Probe each entry in `configuration.localForwards`. Partition them into `availableForwards` and `unavailableForwards`.
-3. If `configuration.socksPort == nil` and `availableForwards.isEmpty` (no SOCKS and every local forward is busy), fail with `WebForwardsError.portInUse` listing the busy forwards.
-4. Otherwise pass a filtered `WebForwardsConfiguration` containing `socksPort` and `availableForwards` to `tunnel.start`, keeping `-o ExitOnForwardFailure=yes` in `SSHArguments.webForwards`. Record `unavailableForwards` on `WebForwardsStateMachine` and log one line per skipped forward.
-5. On `stop()` or when all forwards become available on a subsequent connect, clear `unavailableForwards`.
+1. Run the port probe immediately after configuration validation (`WebForwardsStateMachine.swift:256`), before `auth.authenticate`, `ec2.resolveInstance` or `ec2.startInstance`.
+2. If `configuration.socksPort` is configured, probe it first. If it is in use, throw `WebForwardsError.portInUse` naming SOCKS and the port (plus owner process if known).
+3. Probe each entry in `configuration.localForwards`. Partition them into `availableForwards` and `unavailableForwards` (`UnavailableLocalForward(name, localPort, reason, ownerProcess)`).
+4. If `configuration.socksPort == nil` and `availableForwards.isEmpty`, throw `WebForwardsError.portInUse` listing the busy forwards.
+5. Otherwise proceed through auth, workstation resolution and key setup, and pass a filtered `WebForwardsConfiguration` containing `socksPort` and `availableForwards` to `tunnel.start`, keeping `-o ExitOnForwardFailure=yes` in `SSHArguments.webForwards`. Record `unavailableForwards` on `WebForwardsStateMachine` and log one line per skipped forward.
+6. Treat `WebForwardsError.portInUse` as terminal in `WebForwardsStateMachine.run` (`WebForwardsStateMachine.swift:229-234`) so a busy SOCKS port or all-busy local-only profile fails immediately in `.error` without retrying `maxReconnectAttempts` times.
+7. On `stop()` or when all forwards become available on a subsequent connect, clear `unavailableForwards`.
+
+### Helper snapshot, openForward gating and menu UI
+
+- `HelperRuntime.details()` (`HelperRuntime.swift:396-428`) keeps `"web.state"` as `State.rawValue` (`"On"`) and adds `"web.unavailableForwards"` containing a JSON-encoded array of `{"name": String, "localPort": Int, "reason": String, "ownerProcess": String?}` (omitted or `"[]"` when empty).
+- `HelperRuntime.openForward` (`HelperRuntime.swift:479-488`) checks `web.unavailableForwards` before opening a URL and returns a `HelperError(code: "portInUse", message: <reason>)` if the requested forward is unavailable.
+- macOS `MenuContentView` (`MenuContentView.swift:179-188`), Windows `TrayMenu` (`TrayMenu.cs:55`) and Linux `tray.cpp` (`tray.cpp:56`) disable any forward present in `unavailableForwards` and display its port-in-use reason instead of opening the colliding local port.
 
 ### Partial failure, races and rollback
 
-- **TOCTOU race between probe and `ssh` bind.** Another process can claim a free port after the probe closes its socket and before `ssh` binds. OpenSSH then exits due to `ExitOnForwardFailure=yes`. On that immediate exit, re-probe once: if a newly busy local forward is detected, drop it into `unavailableForwards` and retry startup once with the remaining forwards instead of failing SOCKS.
+- **TOCTOU race between probe and `ssh` bind.** Another process can claim a free port after the initial probe and before `ssh` binds. `tunnel.start` then throws either `TunnelError.localPortInUse` (from the tunnel's pre-spawn check before `ssh` launches) or `WebForwardsError.sshNotReady` (if `ssh` launched and exited immediately on `ExitOnForwardFailure=yes`). On either error during initial tunnel startup, `establish` re-probes once:
+  - If re-probing finds `socksPort` busy, or leaves `socksPort == nil` with zero available forwards, throw `WebForwardsError.portInUse`.
+  - If re-probing finds one or more newly busy local forwards and at least SOCKS or one local forward remains, merge them into `unavailableForwards` and retry `tunnel.start` once with the narrowed configuration, requesting a fresh `ssm.startSSHSession` if `ssh` had already launched and consumed the single-use session token.
+  - If re-probing finds no newly busy ports, rethrow the original error.
 - **Concurrent configuration updates.** `WebForwardsStateMachine.apply` (`WebForwardsStateMachine.swift:69-91`) already defers transport changes into `pendingProfile` while `task != nil`; `unavailableForwards` is owned on `@MainActor` and cleared whenever `applyPendingConfiguration` restarts the tunnel.
 - **Upgrade and rollback.** No persisted file format or profile schema changes. Rolling back restores the previous all-or-nothing bind behavior without migration.
 
 ## Acceptance Criteria
 
-- [ ] AC-01: When one local forward port is already bound on `127.0.0.1` and the SOCKS port is free, starting web forwards enters `.on`, starts SOCKS and every other free local forward, and records the busy forward as unavailable with its name and port (and process name when available).
-- [ ] AC-02: When the SOCKS port itself is already bound, starting web forwards fails before opening an SSM session and reports a clear error naming the SOCKS port.
-- [ ] AC-03: When a profile has no SOCKS port and every configured local forward port is busy, starting web forwards fails and names the busy port(s).
-- [ ] AC-04: When a port becomes busy between the initial probe and OpenSSH startup, a single re-probe isolates the newly busy forward and brings SOCKS and remaining forwards up without manual intervention.
-- [ ] AC-05: Helper state snapshots expose unavailable forwards alongside the `on` web-forwards state so UI clients can display degraded forwards without showing web forwards as failed.
-- [ ] AC-06: On reconnect or restart after the colliding port is freed, the previously unavailable forward is included in the SSH command and removed from the unavailable list.
+- [ ] AC-01: When one local forward port is already bound on `127.0.0.1` and the SOCKS port is free, starting web forwards enters `.on`, starts SOCKS and every other free local forward, and records the busy forward in `unavailableForwards` with its name and port (and process name when available).
+- [ ] AC-02: When the SOCKS port itself is already bound, starting web forwards fails immediately after configuration validation (before authentication, EC2 startup or opening an SSM session), does not retry on auto-reconnect, and reports a clear error naming the SOCKS port.
+- [ ] AC-03: When a profile has no SOCKS port and every configured local forward port is busy, starting web forwards fails before any AWS call and names the busy port(s).
+- [ ] AC-04: When a local forward port becomes busy between the initial probe and OpenSSH startup (throwing either `TunnelError.localPortInUse` or `WebForwardsError.sshNotReady`), a single re-probe isolates the newly busy forward, requests a fresh SSM session if needed, and brings SOCKS and remaining forwards up; if no valid ports remain, it fails with `WebForwardsError.portInUse`.
+- [ ] AC-05: `HelperRuntime.details()` exposes `"web.unavailableForwards"` JSON alongside `"web.state": "On"`, `HelperRuntime.openForward` refuses to open an unavailable forward, and macOS, Windows and Linux tray menus render unavailable forwards as disabled with their reason.
+- [ ] AC-06: On reconnect or restart after the colliding port is freed, the previously unavailable forward is included in the SSH command and removed from `unavailableForwards`.
 
 ## Test Plan
 
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Unit/workflow test in `SSMConnectWorkflowTests` with a fake `LocalPortProbing` (and one real loopback `Socket` listener test) verifying `WebForwardsStateMachine` reaches `.on`, `SSHArguments` omits only the busy `-L` port while keeping `-D`, and `unavailableForwards` names the forward and port. |
-| AC-02 | Workflow test where the SOCKS port probe returns `.inUse`, verifying `state == .error`, `errorMessage` names the port, and `ssm.startSSHSession` is not called. |
-| AC-03 | Workflow test with `socksPort == nil` and all local forwards `.inUse`, verifying `.error` state and no SSH launch. |
-| AC-04 | Workflow test where the first probe returns `.available`, the fake tunnel exits immediately, and the second probe returns `.inUse` for one forward, verifying one automatic retry succeeds with the remaining forwards. |
-| AC-05 | Helper test in `SSMConnectHelperTests` verifying the serialized web-forwards status payload includes `unavailableForwards` while reporting `state: "on"`. |
+| AC-01 | Workflow test in `WebForwardsStateMachineTests` with a fake `LocalPortProbing` and a real loopback TCP listener test verifying `.on` state, `SSHArguments` omitting only the busy `-L` port while keeping `-D`, and `unavailableForwards` naming the forward and port. |
+| AC-02 | Workflow test where the SOCKS port probe returns `.inUse`, verifying immediate `.error`, zero calls to `auth.authenticate`, `ec2.startInstance` and `ssm.startSSHSession`, and no reconnect retries. |
+| AC-03 | Workflow test with `socksPort == nil` and all local forwards `.inUse`, verifying immediate `.error` before any AWS or tunnel call. |
+| AC-04 | Workflow tests covering both `TunnelError.localPortInUse` and `WebForwardsError.sshNotReady` on first `tunnel.start` where re-probing finds one newly busy forward (verifying fresh `ssm.startSSHSession` on `sshNotReady` and `.on` with remaining forwards) and where re-probing finds `socksPort` busy (verifying `.error` with `WebForwardsError.portInUse`). |
+| AC-05 | Helper tests in `SSMConnectHelperTests` verifying `HelperRuntime.details()` emits `"web.state": "On"` and `"web.unavailableForwards"` JSON and `openForward` returns `portInUse` for the busy forward, plus shell/UI unit tests for macOS `MenuContentView`, Windows `TrayMenu` and Linux `tray.cpp`. |
 | AC-06 | Workflow test where a reconnect occurs after the probe switches from `.inUse` to `.available`, verifying the forward is passed to `tunnel.start` and `unavailableForwards` is empty. |
 
 ## Tasks
@@ -127,6 +144,58 @@ None yet; written once the document is planned.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | R-1 | spec | `7329e5c` | unknown | procedural | 3 blocking, 4 should-fix; model identity not attested |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design, Acceptance Criteria (AC-05), Test Plan (AC-05)
+EVIDENCE: HelperRuntime.details() (SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift:396-428) returns a flat [String: String] map with "web.*" keys, where "web.state" uses WebForwardsStateMachine.State.rawValue ("On", not "on", per SSMConnectKit/Sources/SSMConnectWorkflow/WebForwardsStateMachine.swift:8) and "web.forwards" is a JSON-encoded string. By contrast, startWebForwards (HelperRuntime.swift:733-745) returns a command result ["state": "on"], not a state snapshot. Test Plan for AC-05 requires verifying a serialized payload with unavailableForwards and state: "on", while Design omits the HelperRuntime key name and JSON schema entirely.
+PROPOSAL: Define the exact HelperRuntime.details() key and JSON schema for unavailable forwards alongside "web.state": "On" in Design, and update AC-05 and its Test Plan row to match that snapshot format.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context (Background), Scope, Design (Port probing and process attribution)
+EVIDENCE: Design (line 70) specifies that probe(port:) "attempts a non-exclusive bind check on 127.0.0.1:<port>". A non-exclusive bind (SO_REUSEADDR) succeeds on Windows even when another process is already bound to 127.0.0.1:<port>, and on macOS and Linux can succeed when another process listens on 0.0.0.0:<port>, reporting .available while the port is busy. In addition, the repository already probes ports with TCP connect() to 127.0.0.1 in SystemPortProbe.occupant(of:) (SSMConnectKit/Sources/SSMConnectMacOS/PluginProcess.swift:108-158) and ProcessSSHTunnel.start (SSMConnectKit/Sources/SSMConnectHelperCore/ProcessAdapters.swift:48-50), and both SSHTunnel.start (SSMConnectKit/Sources/SSMConnectMacOS/SSHTunnel.swift:21-26) and ProcessSSHTunnel.start throw TunnelError.localPortInUse before launching ssh, which Background omits.
+PROPOSAL: Specify a probe mechanism that reliably detects both loopback and wildcard (0.0.0.0 or dual-stack) listeners on macOS, Linux, and Windows (such as TCP connect() to 127.0.0.1:<port>, matching SystemPortProbe and ProcessSSHTunnel), and state how LocalPortProbing replaces or integrates with the existing pre-spawn port checks in SSHTunnel and ProcessSSHTunnel.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter (covers), Context (Owner summary), Scope, Design, Acceptance Criteria, Test Plan
+EVIDENCE: Owner summary (line 31) promises that "Unavailable forwards appear as unavailable in the state snapshot and tray/menu UI instead of taking the whole web-forwards state to Error." However, Design, Acceptance Criteria (AC-01 to AC-06), Test Plan, and covers include no UI changes for macOS (SSMConnectKit/Sources/SSMConnectUI/MenuContentView.swift:179-188), Windows (windows/src/SSMConnect.App/Shell/TrayMenu.cs:55), or Linux (linux/src/tray.cpp:56). Today MenuContentView.swift:179-186 and HelperRuntime.openForward (HelperRuntime.swift:479-488) allow opening any configured forward whenever web.state == .on, which would route the user to the colliding process on a busy port.
+PROPOSAL: Either add tray/menu UI rendering and openForward gating for unavailable forwards to Scope, Design, Acceptance Criteria, Test Plan, and covers, or move UI changes to Scope (Out) and update the Owner summary so it matches the normative baseline.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context (Owner summary), Open Questions (Q1)
+EVIDENCE: Owner summary (line 33) states "Unavailable forwards are rechecked on the next reconnect or explicit retry, or on a periodic check if you choose Option A in Q1." In Open Questions (Q1) (lines 117-122), Option A is "Recheck on reconnect or manual retry" and Option B is "Periodic background poll that restarts SSH when a port frees".
+PROPOSAL: Change "Option A in Q1" to "Option B in Q1" in the Owner summary so the summary matches Q1.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design (Filtering and SSH startup, Partial failure, races and rollback), Acceptance Criteria (AC-04), Test Plan (AC-04)
+EVIDENCE: In WebForwardsStateMachine.establish (WebForwardsStateMachine.swift:309-316), ssm.startSSHSession is called once before tunnel.start. Once SSHTunnel.start (SSHTunnel.swift:34-44) or ProcessSSHTunnel.start (ProcessAdapters.swift:58-67) launches ssh, the single-use SSM session token is passed to session-manager-plugin and an immediate exit throws WebForwardsError.sshNotReady (whereas a tunnel pre-spawn check throws TunnelError.localPortInUse). Design (line 85) says to re-probe once and retry startup with the remaining forwards, without stating whether the retry opens a fresh SSM session, whether TunnelError.localPortInUse triggers the re-probe, or how the retry behaves if re-probing finds the SOCKS port busy or leaves socksPort == nil with zero remaining forwards (which would fail ProfileEditorValidation.webForwardsError at SSHArguments.swift:28 instead of reporting WebForwardsError.portInUse).
+PROPOSAL: Specify in Design that the single TOCTOU retry requests a fresh ssm.startSSHSession when ssh has already launched, handles both WebForwardsError.sshNotReady and TunnelError.localPortInUse (if tunnel-level port checks remain), and fails with WebForwardsError.portInUse if re-probing finds the SOCKS port busy or leaves no ports to forward.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design (Filtering and SSH startup), Acceptance Criteria (AC-02, AC-03), Test Plan (AC-02, AC-03)
+EVIDENCE: Design (line 77) says to throw WebForwardsError.portInUse "before generating SSH keys or opening an SSM session", and AC-02 says "before opening an SSM session". In WebForwardsStateMachine.establish (WebForwardsStateMachine.swift:247-318), authentication, EC2 resolution, starting a stopped EC2 instance (lines 272-282), SSM readiness polling, and PAC writing all run before key generation (line 299), so two implementers could place the probe either right after configuration validation (line 256) or just before line 299 (starting an EC2 instance before failing on a busy local port). In addition, WebForwardsStateMachine.run (lines 229-234) does not treat WebForwardsError as terminal, leaving undefined whether WebForwardsError.portInUse during auto-reconnect fails immediately or retries maxReconnectAttempts times.
+PROPOSAL: Specify in Design that the pre-start port probe runs immediately after configuration validation in establish (before authentication and EC2 startup), and state whether WebForwardsError.portInUse is terminal during auto-reconnect.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter (covers)
+EVIDENCE: Frontmatter covers (lines 6-14) lists only SSHArguments.swift and WebForwardsStateMachine.swift under SSMConnectKit/Sources/SSMConnectWorkflow/, omitting SSHAccess.swift (where WebForwardsError is defined at SSMConnectKit/Sources/SSMConnectWorkflow/SSHAccess.swift:4) and any new file defining LocalPortProbing. It also omits SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift (lines 123-146), where WebForwardsStateMachine wires macOS dependencies. Under conventions/feature-documents.md (line 44), covers must list every path whose change can affect the feature.
+PROPOSAL: Update covers to include SSMConnectKit/Sources/SSMConnectWorkflow/ (or SSHAccess.swift and the new port-probing file explicitly) and SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift, along with any UI or platform adapter paths added for F-02 and F-03.
 
 ## Sources
 
