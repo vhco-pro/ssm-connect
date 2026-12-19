@@ -797,4 +797,224 @@ struct WebForwardsStateMachineTests {
         #expect(web2.errorMessage?.contains("1080") == true)
         #expect(tunnel2.startsBegun == 1)
     }
+
+    // MARK: Auto-recovery & launch restore (#59)
+
+    @Test("AC-01 & AC-02: connect/stop persist desiredOn; explicit launch restores running workstation and never starts stopped workstation")
+    func launchRestoreRespectsDesiredStateAndNeverStartsStoppedWorkstation() async throws {
+        let store = InMemoryKeyValueStore()
+        let recorder = WebEventRecorder()
+        let tunnel1 = FakeSSHTunnel(recorder)
+        let ec2Running = MockEC2Service()
+        ec2Running.resolveResult = .success(.stub(state: .running))
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
+
+        let web1 = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2Running, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel1,
+            desiredStateStore: store,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web1.connect()
+        try await wait { web1.state == .on }
+        // Simulate quit without user stop: desiredOn stays true.
+        web1.terminateForQuit()
+
+        // Fresh instance on explicit launch restores automatically when workstation is running.
+        let tunnel2 = FakeSSHTunnel(recorder)
+        let web2 = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2Running, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel2,
+            desiredStateStore: store,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web2.onLaunch(explicit: true)
+        try await wait { web2.state == .on }
+        #expect(tunnel2.startsBegun == 1)
+
+        // Fresh instance on explicit launch never starts a stopped workstation (Q1: A).
+        let ec2Stopped = MockEC2Service()
+        ec2Stopped.resolveResult = .success(.stub(state: .stopped))
+        let webStopped = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2Stopped, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: FakeSSHTunnel(recorder),
+            desiredStateStore: store,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") },
+            sleep: { _ in }, recoveryBudget: .milliseconds(50)
+        )
+        webStopped.onLaunch(explicit: true)
+        try await wait { webStopped.state == .error }
+        #expect(ec2Stopped.startCount == 0)
+
+        // AC-02: explicit stop clears desiredOn so next launch stays off.
+        web2.stop()
+        await web2.awaitStopped()
+        let ec2AfterStop = MockEC2Service()
+        let web3 = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2AfterStop, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: FakeSSHTunnel(recorder),
+            desiredStateStore: store,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web3.onLaunch(explicit: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(web3.state == .off)
+        #expect(ec2AfterStop.resolveCount == 0)
+    }
+
+    @Test("AC-03 & AC-04: transient failure on attempt 1 and 6 consecutive drops retry with capped exponential backoff and reset after on")
+    func exponentialBackoffRetriesAttemptOneAndResetsAfterSuccess() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        // 6 transient failures in a row (attempt 1 + 5 retries), then success, then drop + 1 failure + success.
+        tunnel.startErrors = Array(repeating: WebForwardsError.sshNotReady, count: 6)
+        let sleeps = RecoveryWaitRecorder()
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
+
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") },
+            sleep: { await sleeps.record($0) },
+            reconnectBackoff: .seconds(5), maxReconnectBackoff: .seconds(120)
+        )
+        web.connect()
+        try await wait { web.state == .on }
+        let initialSleeps = await sleeps.snapshot()
+        #expect(initialSleeps == [.seconds(5), .seconds(10), .seconds(20), .seconds(40), .seconds(80), .seconds(120)])
+
+        // Drop after success: backoff resets to base 5s.
+        tunnel.startErrors = [WebForwardsError.sshNotReady]
+        tunnel.handles[0].simulateDrop()
+        try await wait { tunnel.handles.count == 2 && web.state == .on }
+        let allSleeps = await sleeps.snapshot()
+        #expect(allSleeps.suffix(2) == [.seconds(5), .seconds(10)])
+        web.stop()
+        await web.awaitStopped()
+    }
+
+    @Test("AC-05: terminal errors stop immediately with zero retry sleeps")
+    func terminalErrorsDoNotRetry() async throws {
+        let terminalErrors: [Error] = [
+            WebForwardsError.invalidConfiguration("bad config"),
+            WebForwardsError.keyPushFailed,
+            WebForwardsError.portInUse("port 1080 busy"),
+            AuthError.roleAccessDenied(accountId: "123456789012", roleName: "Admin"),
+            CapabilityError.missing(.sessionManagerPlugin),
+            EC2Error.instanceTerminated(instanceId: "i-123"),
+        ]
+        for terminalError in terminalErrors {
+            let recorder = WebEventRecorder()
+            let tunnel = FakeSSHTunnel(recorder)
+            tunnel.startErrors = [terminalError]
+            let sleeps = RecoveryWaitRecorder()
+            let ec2 = MockEC2Service()
+            ec2.resolveResult = .success(.stub(state: .running))
+            var profile = ConnectionProfile.example
+            profile.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
+            let web = WebForwardsStateMachine(
+                profile: profile, auth: MockAuthProvider(), ec2: ec2, ssm: MockSSMService(),
+                instanceConnect: FakeInstanceConnect(recorder),
+                keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+                writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") },
+                sleep: { await sleeps.record($0) }
+            )
+            web.connect()
+            try await wait { web.state == .error }
+            #expect(await sleeps.snapshot().isEmpty)
+        }
+    }
+
+    @Test("AC-06: expired sign-in enters waitingForSignIn immediately and resumes when AuthorizationSession becomes ready")
+    func signInExpiryWaitsAndResumesOnReady() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
+
+        let authProvider = MockAuthProvider()
+        authProvider.refreshResult = .failure(AuthError.signInRequired)
+        let session = AuthorizationSession(profile: profile, provider: authProvider)
+
+        let store = InMemoryKeyValueStore()
+        WebForwardsDesiredStateStore(store: store).setDesired(true, for: profile.id)
+
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: session, ec2: ec2, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            desiredStateStore: store,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        let started = ContinuousClock.now
+        web.onLaunch(explicit: true)
+        try await wait { web.waitingForSignIn }
+        // Must detect sign-in required immediately, not wait 300s authenticate timeout.
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(web.state == .starting)
+        #expect(web.recoveryMessage?.isEmpty == false)
+
+        // Completing interactive sign-in transitions AuthorizationSession to .ready and resumes web forwards.
+        authProvider.refreshResult = .success(.stub)
+        authProvider.signInResult = .success(.stub)
+        session.signIn()
+        try await wait { web.state == .on }
+        #expect(!web.waitingForSignIn)
+        web.stop()
+        await web.awaitStopped()
+    }
+
+    @Test("AC-07: openBrowser settles during backoff and profile switch preserves old desiredOn while clearing unavailableForwards")
+    func openBrowserSettlesAndProfileSwitchPreservesDesiredState() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        tunnel.startErrors = [WebForwardsError.sshNotReady]
+        let gate = AsyncStream<Void>.makeStream()
+        let store = InMemoryKeyValueStore()
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        var profileA = ConnectionProfile.example
+        profileA.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
+        var profileB = ConnectionProfile.example
+        profileB.id = UUID()
+        profileB.name = "Second"
+        profileB.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1081)
+
+        let web = WebForwardsStateMachine(
+            profile: profileA, auth: MockAuthProvider(), ec2: ec2, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            desiredStateStore: store,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") },
+            sleep: { _ in for await _ in gate.stream { break } }
+        )
+        let browser = FakeBrowserOpening()
+        web.openBrowser(using: browser)
+        await web.awaitBrowserOpened()
+        #expect(!web.isOpeningBrowser)
+        #expect(web.browserErrorMessage != nil)
+        #expect(web.isRetryingOrWaiting)
+        #expect(web.recoveryMessage?.isEmpty == false)
+
+        // Switching to profileB cancels profileA's backoff without clearing profileA's desiredOn.
+        web.apply(profile: profileB, settings: .default)
+        gate.continuation.finish()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(web.profile.id == profileB.id)
+        #expect(WebForwardsDesiredStateStore(store: store).isDesired(for: profileA.id))
+        #expect(web.unavailableForwards.isEmpty)
+        web.stop()
+        await web.awaitStopped()
+    }
 }
