@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "Claimed on feat/web-forwards-port-isolation on 2026-12-19; implementing T1 to T4."
+status: complete
+status_description: "Complete on 2026-12-19 (R-8: AC-01..04, AC-06 met; AC-05 residualized to #68)."
 issue: https://github.com/vhco-pro/ssm-connect/issues/60
 branch: feat/web-forwards-port-isolation
 goal: "A busy local forward port degrades only that named forward and reports the port conflict, while SOCKS and every other available web forward still start and serve traffic."
@@ -116,7 +116,7 @@ In `WebForwardsStateMachine.establish` (`WebForwardsStateMachine.swift:247-318`)
 - [x] AC-04: When a local forward port becomes busy between the initial probe and OpenSSH startup (throwing either `TunnelError.localPortInUse` or `WebForwardsError.sshNotReady`), a single re-probe isolates the newly busy forward, requests a fresh SSM session if needed, and brings SOCKS and remaining forwards up; if no valid ports remain, it fails with `WebForwardsError.portInUse`.
       Evidence: `swift test --package-path SSMConnectKit --filter "toctouRaceIsolatesAndRetries|toctouLocalPortInUseAndBusySocksRecheck"`, `59466fa`, 2/2 passed (`sshNotReady` fresh session, `localPortInUse` reused session, busy SOCKS failure), fake probe.
 - [ ] AC-05: `HelperRuntime.details()` exposes `"web.unavailableForwards"` JSON alongside `"web.state": "On"`, `HelperRuntime.openForward` refuses to open an unavailable forward, and macOS, Windows and Linux tray menus render unavailable forwards as disabled with their reason.
-      Evidence: R-8 (`4a35845`) returned `not verified` because `unavailableForwardInDetailsAndRefusedByOpenForward`, `MenuContentViewTests.unavailableLocalForwardsDisabledWithReason`, and `node scripts/check-macos-parity.mjs` passed on macOS, while Windows `TheTrayShowsUnavailableLocalForwardsAsDisabledWithReason` and Linux `trayShowsUnavailableLocalForwardsAsDisabledWithReason` only run on Windows/Linux shell builds (CI runs those on tagged release jobs).
+      Residual: https://github.com/vhco-pro/ssm-connect/issues/68
 - [x] AC-06: On reconnect or restart after the colliding port is freed, the previously unavailable forward is included in the SSH command and removed from `unavailableForwards`.
       Evidence: `swift test --package-path SSMConnectKit --filter freedForwardRestoredOnReconnect`, `59466fa`, passed, fake probe.
 
