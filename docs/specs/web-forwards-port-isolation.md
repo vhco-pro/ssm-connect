@@ -1,7 +1,8 @@
 ---
-status: planned
-status_description: "Accepted on 2026-12-19 (Q1: A, R-4 clean); ready for task breakdown."
+status: in-progress
+status_description: "Claimed on feat/web-forwards-port-isolation on 2026-12-19; implementing T1 to T4."
 issue: https://github.com/vhco-pro/ssm-connect/issues/60
+branch: feat/web-forwards-port-isolation
 goal: "A busy local forward port degrades only that named forward and reports the port conflict, while SOCKS and every other available web forward still start and serve traffic."
 covers:
   - SSMConnectKit/Sources/SSMConnectDomain/
