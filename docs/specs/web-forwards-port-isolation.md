@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Reviewed draft for #60 (R-2 clean, 0 blocking; 2 should-fix applied); ready for owner acceptance and Q1."
+status_description: "Draft for #60 with Q1: A settled; awaiting final spec review for acceptance."
 issue: https://github.com/vhco-pro/ssm-connect/issues/60
 goal: "A busy local forward port degrades only that named forward and reports the port conflict, while SOCKS and every other available web forward still start and serve traffic."
 covers:
@@ -138,7 +138,7 @@ None. (Q1 settled 2026-12-19: Option A - recheck unavailable local forwards only
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-18 | R-1 | spec | `7329e5c` | unknown | procedural | 3 blocking, 4 should-fix; model identity not attested |
 | 2026-12-18 | R-2 | spec | `72f7aa4` | unknown | procedural | 0 blocking, 2 should-fix; model identity not attested |
-| 2026-12-19 | R-2 | spec | `f9c7b16` | n/a | n/a | accepted by owner (Q1: A) |
+| 2026-12-19 | R-3 | spec | `23595ff` | unknown | procedural | 1 blocking (malformed acceptance row), 1 nit; model identity not attested |
 
 ### R-1
 
@@ -206,6 +206,22 @@ SEVERITY: should-fix
 WHERE: Frontmatter (covers)
 EVIDENCE: Production wiring of HelperServices for Windows and Linux lives in SSMConnectKit/Sources/SSMConnectHelperCore/HelperComposition.swift:110-143 (not HelperRuntime.swift), and the shared tcpConnects helper lives in SSMConnectKit/Sources/SSMConnectHelperCore/ProcessTunnel.swift:100. In addition, Test Plan AC-05 (line 126), added for R-1 F-03, requires shell/UI unit tests for macOS MenuContentView, Windows TrayMenu (windows/tests/SSMConnect.App.Tests/ShellDriveThroughTests.cs:330-352), and Linux tray.cpp (linux/tests/shell_test.cpp), none of which are matched by covers (lines 9-22), which only lists WebForwardsStateMachineTests.swift under SSMConnectKitTests/ and omits HelperComposition.swift, ProcessTunnel.swift, windows/tests/SSMConnect.App.Tests/, and linux/tests/. This traces to the R-1 F-03 and F-07 revisions.
 PROPOSAL: Add SSMConnectKit/Sources/SSMConnectHelperCore/HelperComposition.swift, SSMConnectKit/Sources/SSMConnectHelperCore/ProcessTunnel.swift (or SSMConnectKit/Sources/SSMConnectHelperCore/), windows/tests/SSMConnect.App.Tests/, linux/tests/, and the macOS UI test path under SSMConnectKit/Tests/SSMConnectKitTests/ to covers.
+
+### R-3
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Review Log (line 141)
+EVIDENCE: Running `vh-adlc lint docs/specs/web-forwards-port-isolation.md --repo /Users/michielvh/code/ssm-connect --plugin-pin bde4301e1da4e73f3fb564a1323dcaa6310819f0` fails with `id-duplicate: review R-2 has more than one Review Log row` at line 141, and `vh-adlc gate planned` fails with `accepted: there is no acceptance row` and `spec_review_fresh: the latest spec review is stale: baseline-changed`. Line 141 (`| 2026-12-19 | R-2 | spec | `f9c7b16` | n/a | n/a | accepted by owner (Q1: A) |`) violates `conventions/feature-documents.md` (lines 189, 298), which requires an acceptance row's `Outcome` to be exactly `accepted by owner`; appending `(Q1: A)` causes `vh-adlc` to parse it as a duplicate `R-2` review row instead of an acceptance row. It also cites commit `f9c7b16` while R-2 reviewed `72f7aa4` and commit `23595ff` modified the normative baseline (`covers`, `Scope`, `Design`), so R-2 is stale and cannot carry acceptance for the current baseline (`conventions/feature-documents.md`, line 347). This traces to commit `23595ff`.
+PROPOSAL: Remove the malformed `R-2` acceptance row at line 141, run a fresh spec review on the fixed commit, and append an acceptance row with `Outcome` set to exactly `accepted by owner` naming that clean review and commit once the owner accepts.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: Frontmatter (status_description, line 3)
+EVIDENCE: Frontmatter line 3 says `status_description: "Reviewed draft for #60 (R-2 clean, 0 blocking; 2 should-fix applied); ready for owner acceptance and Q1."`, contradicting Owner summary (lines 39, 41) and Open Questions (line 133), which state Q1 was decided (Option A) on 2026-12-19, and contradicting `vh-adlc next` (`spec review`, because the normative baseline changed after R-2). This traces to commit `23595ff`.
+PROPOSAL: Update `status_description` so it reflects that Q1 is settled and the draft awaits a fresh spec review and owner acceptance.
 
 ## Sources
 

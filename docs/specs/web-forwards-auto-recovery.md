@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Reviewed draft for #59 (R-3 clean, NO FINDINGS); ready for owner acceptance and Q1."
+status_description: "Draft for #59 with Q1: A settled; awaiting final spec review for acceptance."
 issue: https://github.com/vhco-pro/ssm-connect/issues/59
 goal: "Web forwards remember each profile's desired on/off state across relaunches, keep retrying transient startup and runtime failures with bounded backoff, and resume automatically after sign-in."
 covers:
@@ -32,7 +32,7 @@ This feature makes web forwards self-healing while respecting the user's explici
 - Expired sign-in keeps `state == .starting` with `waitingForSignIn = true` (preserving shell compatibility), detects `.signInRequired` immediately without waiting 5 minutes, and resumes automatically after the next successful sign-in.
 - Retry and sign-in status reuse the existing `recoveryMessage` / `errorMessage` properties (`web.recoveryMessage` and `web.error` in `HelperRuntime.details()`), and `followWeb(events)` (shared by `startWebForwards` and `applyWebChanges`) releases the `"web"` workflow lock once attempt 1 enters backoff or sign-in wait so `stopWebForwards` always works immediately.
 
-No new external services or dependencies are added. R-3 spec review at `7add2a2` returned `NO FINDINGS`. All checks in the Test Plan are planned unit and workflow tests using fake timers and fake auth/tunnel providers. Acceptance authorizes task breakdown and implementation on a feature branch; shipping and merging remain separate approvals.
+No new external services or dependencies are added. Q1: A is folded into the document and awaiting final spec review on this baseline. All checks in the Test Plan are planned unit and workflow tests using fake timers and fake auth/tunnel providers. Acceptance authorizes task breakdown and implementation on a feature branch; shipping and merging remain separate approvals.
 
 ### Background
 
@@ -142,7 +142,7 @@ None. (Q1 settled 2026-12-19: Option A - never start a stopped EC2 workstation o
 | 2026-12-18 | R-1 | spec | `c66179b` | unknown | procedural | 4 blocking, 3 should-fix; model identity not attested |
 | 2026-12-18 | R-2 | spec | `d68f020` | unknown | procedural | 1 blocking, 2 should-fix, 1 nit; model identity not attested |
 | 2026-12-18 | R-3 | spec | `7add2a2` | unknown | procedural | NO FINDINGS; model identity not attested |
-| 2026-12-19 | R-3 | spec | `c9ebade` | n/a | n/a | accepted by owner (Q1: A) |
+| 2026-12-19 | R-4 | spec | `23595ff` | unknown | procedural | 1 blocking (malformed acceptance row), 1 nit; model identity not attested |
 
 ### R-1
 
@@ -228,6 +228,22 @@ PROPOSAL: Replace `.signedIn` with `.ready` and note that the observer fires on 
 ### R-3
 
 NO FINDINGS
+
+### R-4
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Review Log
+EVIDENCE: Traces to the `7add2a2` to `23595ff` revision. Running `vh-adlc lint docs/specs/web-forwards-auto-recovery.md` at `23595ff` fails with `id-duplicate: review R-3 has more than one Review Log row` on line 145 (`| 2026-12-19 | R-3 | spec | \`c9ebade\` | n/a | n/a | accepted by owner (Q1: A) |`), and `vh-adlc gate planned` fails with `accepted: there is no acceptance row` and `spec_review_fresh: the latest spec review is stale: baseline-changed`. Under `conventions/feature-documents.md:188-190,251-256,298,347`, an acceptance row must have `Outcome` set to exact `accepted by owner` (not `accepted by owner (Q1: A)`) and must name a clean spec review whose commit matches the current normative baseline (`23595ff` changed Design, Acceptance Criteria, and Test Plan to fold Q1: A, whereas R-3 reviewed `7add2a2` and line 145 cites `c9ebade`).
+PROPOSAL: Remove the malformed `R-3` row on line 145, record a clean spec review for the Q1-folded normative baseline, and then append an acceptance row naming that review with `Outcome` set to exact `accepted by owner`.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: Frontmatter (status_description), Context (Owner summary)
+EVIDENCE: Traces to the `7add2a2` to `23595ff` revision. Frontmatter `status_description` (`docs/specs/web-forwards-auto-recovery.md:3`) still reads `"Reviewed draft for #59 (R-3 clean, NO FINDINGS); ready for owner acceptance and Q1."` even though Q1 was settled and folded into the document on line 136 (`None. (Q1 settled 2026-12-19: Option A...)`). Owner summary (`docs/specs/web-forwards-auto-recovery.md:35`) also reports only the pre-fold `R-3` review at `7add2a2`.
+PROPOSAL: Update `status_description` and the Owner summary validation sentence to reflect that Q1: A is folded and state the current review status.
 
 ## Sources
 
