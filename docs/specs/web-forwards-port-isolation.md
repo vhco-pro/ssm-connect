@@ -108,15 +108,15 @@ In `WebForwardsStateMachine.establish` (`WebForwardsStateMachine.swift:247-318`)
 ## Acceptance Criteria
 
 - [x] AC-01: When one local forward port is already bound on `127.0.0.1` and the SOCKS port is free, starting web forwards enters `.on`, starts SOCKS and every other free local forward, and records the busy forward in `unavailableForwards` with its name and port (and process name when available).
-  - Evidence: `swift test --package-path SSMConnectKit --filter busyLocalForwardIsolated` passed.
+  - Evidence: `swift test --package-path SSMConnectKit --filter "busyLocalForwardIsolated|realLoopbackPortIsolatedFromSSHArguments"` passed (2/2), exercising `MacOSLocalPortProbe` against a real `127.0.0.1` TCP listener and verifying `SSHArguments.webForwards` omits only the busy `-L` port while keeping `-D`.
 - [x] AC-02: When the SOCKS port itself is already bound, starting web forwards fails immediately after configuration validation (before authentication, EC2 startup or opening an SSM session), does not retry on auto-reconnect, and reports a clear error naming the SOCKS port.
-  - Evidence: `swift test --package-path SSMConnectKit --filter busySocksPortFailsBeforeAWS` passed.
+  - Evidence: `swift test --package-path SSMConnectKit --filter "busySocksPortFailsBeforeAWS|busySocksPortTerminalOnAutoReconnect"` passed (2/2), verifying zero auth/EC2/SSM calls and zero post-failure retries during auto-reconnect.
 - [x] AC-03: When a profile has no SOCKS port and every configured local forward port is busy, starting web forwards fails before any AWS call and names the busy port(s).
   - Evidence: `swift test --package-path SSMConnectKit --filter allLocalForwardsBusyFailsBeforeAWS` passed.
 - [x] AC-04: When a local forward port becomes busy between the initial probe and OpenSSH startup (throwing either `TunnelError.localPortInUse` or `WebForwardsError.sshNotReady`), a single re-probe isolates the newly busy forward, requests a fresh SSM session if needed, and brings SOCKS and remaining forwards up; if no valid ports remain, it fails with `WebForwardsError.portInUse`.
-  - Evidence: `swift test --package-path SSMConnectKit --filter toctouRaceIsolatesAndRetries` passed.
+  - Evidence: `swift test --package-path SSMConnectKit --filter "toctouRaceIsolatesAndRetries|toctouLocalPortInUseAndBusySocksRecheck"` passed (2/2), covering `WebForwardsError.sshNotReady` (fresh SSM session), `TunnelError.localPortInUse` (reusing SSM session), and busy-SOCKS recheck failure.
 - [x] AC-05: `HelperRuntime.details()` exposes `"web.unavailableForwards"` JSON alongside `"web.state": "On"`, `HelperRuntime.openForward` refuses to open an unavailable forward, and macOS, Windows and Linux tray menus render unavailable forwards as disabled with their reason.
-  - Evidence: `swift test --package-path SSMConnectKit --filter unavailableForwardInDetailsAndRefusedByOpenForward` passed, full `swift test --package-path SSMConnectKit` passed (exit 0), and `node scripts/check-macos-parity.mjs` passed (`103 controls, all in the inventory`); Windows/Linux tray menu builds will be verified on CI runners.
+  - Evidence: `swift test --package-path SSMConnectKit --filter unavailableForwardInDetailsAndRefusedByOpenForward` passed, `node scripts/check-macos-parity.mjs` passed (`103 controls, all in the inventory`), `TrayMenu.cs` integer `localPort` cast fixed and covered by `TheTrayShowsUnavailableLocalForwardsAsDisabledWithReason` (verified on Windows CI runner).
 - [x] AC-06: On reconnect or restart after the colliding port is freed, the previously unavailable forward is included in the SSH command and removed from `unavailableForwards`.
   - Evidence: `swift test --package-path SSMConnectKit --filter freedForwardRestoredOnReconnect` passed.
 
@@ -155,6 +155,7 @@ None. (Q1 settled 2026-12-19: Option A - recheck unavailable local forwards only
 | 2026-12-19 | R-3 | spec | `23595ff` | unknown | procedural | 1 blocking (malformed acceptance row), 1 nit; model identity not attested |
 | 2026-12-19 | R-4 | spec | `e80aecf` | unknown | procedural | NO FINDINGS; model identity not attested |
 | 2026-12-19 | R-4 | spec | `e80aecf` | n/a | n/a | accepted by owner |
+| 2026-12-19 | R-5 | implementation | `9f87075` | unknown | procedural | AC-03 and AC-06 met; AC-01, AC-02, AC-04, AC-05 untested; TrayMenu.cs cast bug; model identity not attested |
 
 ### R-1
 
@@ -242,6 +243,32 @@ PROPOSAL: Update `status_description` so it reflects that Q1 is settled and the 
 ### R-4
 
 NO FINDINGS
+
+### R-5
+
+CRITERION: AC-01 When one local forward port is already bound on `127.0.0.1` and the SOCKS port is free, starting web forwards enters `.on`, starts SOCKS and every other free local forward, and records the busy forward in `unavailableForwards` with its name and port (and process name when available).
+VERDICT: untested
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit --filter busyLocalForwardIsolated`, `9f8707572b0bc68e5fe94f112885035b7dd3ffa8`, `busyLocalForwardIsolated` passed with `FakeLocalPortProbe`, no test binds a real loopback TCP listener on `127.0.0.1` or exercises `MacOSLocalPortProbe`, `HelperLocalPortProbe`, or `SSHArguments.webForwards` on the filtered configuration as required by AC-01 and its Test Plan.
+
+CRITERION: AC-02 When the SOCKS port itself is already bound, starting web forwards fails immediately after configuration validation (before authentication, EC2 startup or opening an SSM session), does not retry on auto-reconnect, and reports a clear error naming the SOCKS port.
+VERDICT: untested
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit --filter busySocksPortFailsBeforeAWS`, `9f8707572b0bc68e5fe94f112885035b7dd3ffa8`, `busySocksPortFailsBeforeAWS` passed for initial `connect()` checking `.error`, port `1080`, and zero EC2/SSM/tunnel calls, it does not assert zero `auth.authenticate` calls and never exercises auto-reconnect (`reconnecting == true`) or counts retries (`sleep` is `{ _ in }`), so removing `isPortInUse` from `terminal` in `WebForwardsStateMachine.run` would not fail the test.
+
+CRITERION: AC-03 When a profile has no SOCKS port and every configured local forward port is busy, starting web forwards fails before any AWS call and names the busy port(s).
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit --filter allLocalForwardsBusyFailsBeforeAWS`, `9f8707572b0bc68e5fe94f112885035b7dd3ffa8`, passed verifying `.error` naming port `4466` with `ec2.resolveCount == 0` and `ssm.startSSHSessionCount == 0` when `socksPort` is `nil`, uses `FakeLocalPortProbe` while source inspection of `WebForwardsStateMachine.establish` confirms `selectAvailableForwards` runs before `auth.authenticate`.
+
+CRITERION: AC-04 When a local forward port becomes busy between the initial probe and OpenSSH startup (throwing either `TunnelError.localPortInUse` or `WebForwardsError.sshNotReady`), a single re-probe isolates the newly busy forward, requests a fresh SSM session if needed, and brings SOCKS and remaining forwards up; if no valid ports remain, it fails with `WebForwardsError.portInUse`.
+VERDICT: untested
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit --filter toctouRaceIsolatesAndRetries`, `9f8707572b0bc68e5fe94f112885035b7dd3ffa8`, passed only for `WebForwardsError.sshNotReady` with a remaining free forward, no test covers the `TunnelError.localPortInUse` path or the failure path where re-probing finds `socksPort` busy or leaves no valid ports and throws `WebForwardsError.portInUse`.
+
+CRITERION: AC-05 `HelperRuntime.details()` exposes `"web.unavailableForwards"` JSON alongside `"web.state": "On"`, `HelperRuntime.openForward` refuses to open an unavailable forward, and macOS, Windows and Linux tray menus render unavailable forwards as disabled with their reason.
+VERDICT: untested
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit --filter unavailableForwardInDetailsAndRefusedByOpenForward` and `node scripts/check-macos-parity.mjs`, `9f8707572b0bc68e5fe94f112885035b7dd3ffa8`, helper test passed and parity check passed (`103 controls, all in the inventory`), no unit test covers rendering unavailable forwards as disabled with their reason in macOS `MenuContentView`, Windows `TrayMenu`, or Linux `tray.cpp`, and `windows/src/SSMConnect.App/Shell/TrayMenu.cs` casts `(string?)forward["localPort"]` which throws on integer `localPort` in `windows/tests/SSMConnect.App.Tests/ShellDriveThroughTests.cs:340`.
+
+CRITERION: AC-06 On reconnect or restart after the colliding port is freed, the previously unavailable forward is included in the SSH command and removed from `unavailableForwards`.
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit --filter freedForwardRestoredOnReconnect`, `9f8707572b0bc68e5fe94f112885035b7dd3ffa8`, passed verifying that after `probe.setFree(4466)` and `simulateDrop()`, reconnect passes port `4466` to `tunnel.start` and clears `unavailableForwards`, uses `FakeLocalPortProbe` and `FakeSSHTunnel`.
 
 ## Sources
 

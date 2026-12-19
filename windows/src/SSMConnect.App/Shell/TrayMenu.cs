@@ -69,7 +69,7 @@ public static class TrayMenu
             foreach (var forward in forwards.OfType<JsonObject>())
             {
                 var name = (string?)forward["name"] ?? "";
-                var port = (string?)forward["localPort"] ?? "";
+                var port = forward["localPort"]?.ToString() ?? "";
                 var key = $"{name}:{port}";
                 if (unavailableByKey.TryGetValue(key, out var reason))
                 {
