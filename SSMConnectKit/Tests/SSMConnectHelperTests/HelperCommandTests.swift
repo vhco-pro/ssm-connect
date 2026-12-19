@@ -161,6 +161,7 @@ struct HelperCommandTests {
                         profileFiles: (any ProfileFileAccessing)? = nil,
                         tunnelProvider: (any TunnelProvider)? = nil,
                         sshProvider: (any SSHTunnelProviding)? = nil,
+                        portProbe: LocalPortProbing = AlwaysAvailableLocalPortProbe(),
                         keyValues: any KeyValueStoring = InMemoryKeyValueStore(),
                         agentLocalPort: @escaping @Sendable (Int) throws -> Int = { $0 },
                         automaticallyOpensSignIn: Bool? = nil, signInOpensBrowser: Bool = false) async throws -> Fixture {
@@ -191,7 +192,8 @@ struct HelperCommandTests {
         let services = HelperServices(
             platform: platform, auth: signInOpensBrowser ? BrowserAuth(mock: auth, requests: requests) : auth,
             ec2: ec2, ssm: ssm, secrets: MockSecretsService(),
-            instanceConnect: Connect(), tunnel: tunnelProvider ?? tunnel, sshTunnel: sshProvider ?? ssh, keyGenerator: Keys(),
+            instanceConnect: Connect(), tunnel: tunnelProvider ?? tunnel, sshTunnel: sshProvider ?? ssh,
+            portProbe: portProbe, keyGenerator: Keys(),
             dcv: ShellDCVLauncher(requests: requests, directory: root, viewerInstalled: { true },
                                   writePrivate: { data, url in try data.write(to: url) }, cleanupDelay: dcvCleanupDelay,
                                   now: dcvNow),

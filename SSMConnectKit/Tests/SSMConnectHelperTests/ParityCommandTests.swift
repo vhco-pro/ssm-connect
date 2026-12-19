@@ -302,4 +302,45 @@ struct ParityCommandTests {
         #expect(f.runtime.editor.isActive)
         #expect(f.runtime.editor.errorMessage == nil)
     }
+
+    struct BusyPortProbe: LocalPortProbing {
+        let busyPort: Int
+        let owner: String?
+        func probe(port: Int) -> PortProbeResult {
+            port == busyPort ? .inUse(ownerProcess: owner) : .available
+        }
+    }
+
+    @Test("AC-05: details() exposes web.unavailableForwards alongside web.state On and openForward refuses it")
+    func unavailableForwardInDetailsAndRefusedByOpenForward() async throws {
+        let f = try await HelperCommandTests.fixture(portProbe: BusyPortProbe(busyPort: 4466, owner: "Code.exe"))
+        var profile = HelperCommandTests.configured(webForwards: true)
+        profile.webForwards?.localForwards = [
+            .init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/"),
+            .init(name: "Metrics", localPort: 9090, remoteHost: "127.0.0.1", remotePort: 9090, openPath: "/metrics"),
+        ]
+        try await HelperCommandTests.save(f, profile)
+        await HelperCommandTests.run(f, "w", "startWebForwards")
+        #expect(Self.outcome(f, "w") == "completed")
+        let details = f.runtime.details()
+        #expect(details["web.state"] == "On")
+        let raw = try #require(details["web.unavailableForwards"])
+        let items = try JSONDecoder().decode([UnavailableLocalForward].self, from: Data(raw.utf8))
+        #expect(items.count == 1)
+        #expect(items.first?.name == "Dashboard")
+        #expect(items.first?.localPort == 4466)
+        #expect(items.first?.ownerProcess == "Code.exe")
+
+        await HelperCommandTests.run(f, "open-busy", "openForward", ["name": "Dashboard"])
+        guard case let .failed(error) = f.outbox.result("open-busy") else {
+            Issue.record("Expected openForward to fail for unavailable forward")
+            return
+        }
+        #expect(error.code == "portInUse")
+        #expect(error.message.contains("4466"))
+
+        await HelperCommandTests.run(f, "open-free", "openForward", ["name": "Metrics"])
+        #expect(Self.outcome(f, "open-free") == "completed")
+        await HelperCommandTests.run(f, "x", "stopWebForwards")
+    }
 }
