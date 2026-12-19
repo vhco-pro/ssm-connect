@@ -133,7 +133,7 @@ extension WebForwardsStateMachine {
     public convenience init(profile: ConnectionProfile, settings: AppSettings, log: ConnectionLog,
                             authorization: AuthorizationSession? = nil) {
         self.init(profile: profile, settings: settings, log: log, auth: authorization ?? ClientAuthProvider.macOS(),
-                  portProbe: MacOSLocalPortProbe())
+                  portProbe: MacOSLocalPortProbe(), desiredStateStore: UserDefaults.standard)
     }
 
     package convenience init(profile: ConnectionProfile, settings: AppSettings = .default, log: ConnectionLog? = nil,
@@ -141,18 +141,21 @@ extension WebForwardsStateMachine {
          ssm: SSMProviding = ClientSSMService(), instanceConnect: InstanceConnectProviding = ClientInstanceConnectService(),
          keyGenerator: SSHKeyGenerating = SSHKeyGenerator(), tunnel: SSHTunnelProviding = SSHTunnel(),
          portProbe: LocalPortProbing = AlwaysAvailableLocalPortProbe(),
+         desiredStateStore: (any KeyValueStoring)? = nil,
          resolveUser: @escaping @Sendable (AWSCredentials, String) async throws -> String = WorkflowPlatform.macOS.resolveUsername,
          writePAC: @escaping @Sendable (WebForwardsConfiguration, UUID) throws -> URL = {
              try WebForwardsPAC.write(configuration: $0, profileID: $1)
          },
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-         reconnectBackoff: Duration = .seconds(5), maxReconnectAttempts: Int = 3,
+         reconnectBackoff: Duration = .seconds(5), maxReconnectBackoff: Duration = .seconds(120),
+         maxReconnectAttempts: Int = 3,
          timeouts: ConnectionTimeouts = .default, recoveryBudget: Duration = .seconds(30 * 60)) {
         self.init(platform: WorkflowPlatform.macOS.with(resolveUsername: resolveUser), profile: profile,
                   settings: settings, log: log ?? .unified(), auth: auth, ec2: ec2, ssm: ssm,
                   instanceConnect: instanceConnect, keyGenerator: keyGenerator, tunnel: tunnel,
-                  portProbe: portProbe, writePAC: writePAC,
-                  sleep: sleep, reconnectBackoff: reconnectBackoff, maxReconnectAttempts: maxReconnectAttempts,
+                  portProbe: portProbe, desiredStateStore: desiredStateStore, writePAC: writePAC,
+                  sleep: sleep, reconnectBackoff: reconnectBackoff, maxReconnectBackoff: maxReconnectBackoff,
+                  maxReconnectAttempts: maxReconnectAttempts,
                   timeouts: timeouts, recoveryBudget: recoveryBudget)
     }
 }

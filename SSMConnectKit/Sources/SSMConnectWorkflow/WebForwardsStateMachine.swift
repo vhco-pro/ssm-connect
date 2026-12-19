@@ -15,6 +15,9 @@ public final class WebForwardsStateMachine {
     package private(set) var isOpeningBrowser = false
     package private(set) var recoveryMessage: String?
     package private(set) var unavailableForwards: [UnavailableLocalForward] = []
+    package private(set) var waitingForSignIn = false
+    private var isInBackoff = false
+    package var isRetryingOrWaiting: Bool { waitingForSignIn || isInBackoff }
     private var settings: AppSettings
     private let auth: AuthProviding
     private let ec2: EC2Providing
@@ -23,16 +26,19 @@ public final class WebForwardsStateMachine {
     private let keyGenerator: SSHKeyGenerating
     private let tunnel: SSHTunnelProviding
     private let portProbe: LocalPortProbing
+    private let desiredStateStore: WebForwardsDesiredStateStore?
     private let resolveUser: @Sendable (AWSCredentials, String) async throws -> String
     private let writePAC: @Sendable (WebForwardsConfiguration, UUID) throws -> URL
     private let sleep: @Sendable (Duration) async throws -> Void
     private let reconnectBackoff: Duration
+    private let maxReconnectBackoff: Duration
     private let maxReconnectAttempts: Int
     private let timeouts: ConnectionTimeouts
     private let recoveryBudget: Duration
     private let log: ConnectionLog
     private let platform: WorkflowPlatform
     private var task: Task<Void, Never>?
+    private var switchTask: Task<Void, Never>?
     private var handle: TunnelHandle?
     private var key: SSHKeyMaterial?
     private var browserTask: Task<Void, Never>?
@@ -42,11 +48,13 @@ public final class WebForwardsStateMachine {
          auth: AuthProviding, ec2: EC2Providing, ssm: SSMProviding, instanceConnect: InstanceConnectProviding,
          keyGenerator: SSHKeyGenerating, tunnel: SSHTunnelProviding,
          portProbe: LocalPortProbing = AlwaysAvailableLocalPortProbe(),
+         desiredStateStore: (any KeyValueStoring)? = nil,
          writePAC: @escaping @Sendable (WebForwardsConfiguration, UUID) throws -> URL,
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-         reconnectBackoff: Duration = .seconds(5), maxReconnectAttempts: Int = 3,
+         reconnectBackoff: Duration = .seconds(5), maxReconnectBackoff: Duration = .seconds(120),
+         maxReconnectAttempts: Int = 3,
          timeouts: ConnectionTimeouts = .default, recoveryBudget: Duration = .seconds(30 * 60),
-         quit: AppQuitHandler = .shared) {
+         quit: AppQuitHandler = .shared, launch: AppLaunchHandler = .shared) {
         self.platform = platform
         self.profile = profile
         self.settings = settings
@@ -58,20 +66,50 @@ public final class WebForwardsStateMachine {
         self.keyGenerator = keyGenerator
         self.tunnel = tunnel
         self.portProbe = portProbe
+        self.desiredStateStore = desiredStateStore.map(WebForwardsDesiredStateStore.init(store:))
         self.resolveUser = platform.resolveUsername
         self.writePAC = writePAC
         self.sleep = sleep
         self.reconnectBackoff = reconnectBackoff
+        self.maxReconnectBackoff = maxReconnectBackoff
         self.maxReconnectAttempts = maxReconnectAttempts
         self.timeouts = timeouts
         self.recoveryBudget = recoveryBudget
         quit.register { [weak self] in self?.terminateForQuit() }
+        launch.register { [weak self] explicit in self?.onLaunch(explicit: explicit) }
     }
 
     package var isActive: Bool { handle?.isActive == true }
 
     public func apply(profile: ConnectionProfile, settings: AppSettings) {
         self.settings = settings
+        if profile.id != self.profile.id {
+            switchTask?.cancel()
+            switchTask = nil
+            browserTask?.cancel()
+            let previousTask = task
+            previousTask?.cancel()
+            self.profile = profile
+            pendingProfile = nil
+            pacURL = nil
+            boundTarget = nil
+            unavailableForwards = []
+            errorMessage = nil
+            recoveryMessage = nil
+            waitingForSignIn = false
+            isInBackoff = false
+            state = .off
+            let targetID = profile.id
+            if profile.webForwards?.enabled == true, desiredStateStore?.isDesired(for: targetID) == true {
+                switchTask = Task { [weak self] in
+                    await previousTask?.value
+                    guard let self, !Task.isCancelled, self.profile.id == targetID else { return }
+                    self.switchTask = nil
+                    self.begin(recovering: true)
+                }
+            }
+            return
+        }
         if task != nil {
             var transportProfile = profile
             transportProfile.webForwards?.browser = self.profile.webForwards?.browser
@@ -104,13 +142,13 @@ public final class WebForwardsStateMachine {
                 guard self.pendingProfile == nil else { throw BrowserBootstrapError.pendingChanges }
                 try browser.preflight(profile: self.profile)
                 self.connect()
-                while self.state == .starting {
+                while self.state == .starting && !self.isRetryingOrWaiting {
                     try Task.checkCancellation()
                     try await Task.sleep(for: .milliseconds(50))
                 }
                 try Task.checkCancellation()
                 guard self.state == .on, self.isActive else {
-                    throw WebForwardsError.invalidConfiguration(self.errorMessage ?? "Web forwards are off.")
+                    throw WebForwardsError.invalidConfiguration(self.errorMessage ?? self.recoveryMessage ?? "Web forwards are off.")
                 }
                 try await browser.open(profile: self.profile)
             } catch {
@@ -123,7 +161,7 @@ public final class WebForwardsStateMachine {
 
     package func applyPendingConfiguration() async {
         guard let pendingProfile, !isOpeningBrowser else { return }
-        stop()
+        teardownWithoutClearingDesired()
         await awaitStopped()
         if !profile.hasSameWorkstation(as: pendingProfile) { boundTarget = nil }
         profile = pendingProfile
@@ -132,7 +170,14 @@ public final class WebForwardsStateMachine {
         connect()
     }
 
+    package func onLaunch(explicit: Bool) {
+        guard explicit, profile.webForwards?.enabled == true,
+              desiredStateStore?.isDesired(for: profile.id) == true else { return }
+        begin(recovering: true)
+    }
+
     package func connect() {
+        desiredStateStore?.setDesired(true, for: profile.id)
         guard task == nil else { return }
         begin(recovering: false)
     }
@@ -141,6 +186,8 @@ public final class WebForwardsStateMachine {
         guard task == nil, profile.webForwards?.enabled == true else { return }
         errorMessage = nil
         recoveryMessage = nil
+        waitingForSignIn = false
+        isInBackoff = false
         state = .starting
         task = Task {
             await self.run(initialRecovery: recovering)
@@ -148,13 +195,22 @@ public final class WebForwardsStateMachine {
         }
     }
 
-    package func stop() {
+    private func teardownWithoutClearingDesired() {
+        switchTask?.cancel()
+        switchTask = nil
         browserTask?.cancel()
         task?.cancel()
         state = .off
         errorMessage = nil
         recoveryMessage = nil
+        waitingForSignIn = false
+        isInBackoff = false
         unavailableForwards = []
+    }
+
+    package func stop() {
+        desiredStateStore?.setDesired(false, for: profile.id)
+        teardownWithoutClearingDesired()
     }
 
     package func awaitStopped() async { await task?.value }
@@ -175,37 +231,42 @@ public final class WebForwardsStateMachine {
     }
 
     private func run(initialRecovery: Bool) async {
-        var reconnecting = false
         var recovering = initialRecovery
         var readinessWait = false
-        var deadline: ContinuousClock.Instant? = recovering ? ContinuousClock.now.advanced(by: recoveryBudget) : nil
+        var readinessDeadline: ContinuousClock.Instant? = initialRecovery ? ContinuousClock.now.advanced(by: recoveryBudget) : nil
+        var pendingDelay: Duration? = nil
         var attempt = 0
         while !Task.isCancelled {
             do {
-                if reconnecting {
-                    guard settings.autoReconnect, readinessWait || attempt < maxReconnectAttempts else {
-                        throw WebForwardsError.sshNotReady
+                if let delay = pendingDelay {
+                    pendingDelay = nil
+                    if readinessWait, let deadline = readinessDeadline {
+                        let remaining = ContinuousClock.now.duration(to: deadline)
+                        guard remaining > .zero else { throw StageTimeoutError(stage: "Native forwarding recovery") }
+                        try await sleep(min(delay, remaining))
+                    } else {
+                        try await sleep(delay)
                     }
-                    attempt += 1
-                    state = .starting
+                    isInBackoff = false
                 }
-                let delay: Duration? = reconnecting ? (readinessWait ? .seconds(15) : reconnectBackoff) : nil
                 let recoveryAttempt = recovering
-                if let deadline {
+                if readinessWait, let deadline = readinessDeadline {
                     let remaining = ContinuousClock.now.duration(to: deadline)
                     guard remaining > .zero else { throw StageTimeoutError(stage: "Native forwarding recovery") }
                     try await withStageTimeout("Native forwarding recovery", remaining) {
-                        if let delay { try await self.sleep(delay) }
                         try await self.establish(recovering: recoveryAttempt)
                     }
                 } else {
-                    if let delay { try await sleep(delay) }
                     try await establish(recovering: recoveryAttempt)
                 }
                 try Task.checkCancellation()
                 state = .on
                 attempt = 0
                 readinessWait = false
+                readinessDeadline = nil
+                waitingForSignIn = false
+                isInBackoff = false
+                errorMessage = nil
                 recoveryMessage = nil
                 log.log(.tunnel, "Web forwards connected.")
                 guard let handle else { throw WebForwardsError.sshNotReady }
@@ -215,43 +276,116 @@ public final class WebForwardsStateMachine {
                 try Task.checkCancellation()
                 guard case .processExited = reason else { state = .off; return }
                 if !settings.autoReconnect { throw WebForwardsError.sshNotReady }
-                reconnecting = true
                 recovering = true
-                deadline = ContinuousClock.now.advanced(by: recoveryBudget)
+                attempt = 1
+                let delay = exponentialBackoff(attempt: attempt)
+                pendingDelay = delay
+                state = .starting
+                isInBackoff = true
+                recoveryMessage = "Web forwards dropped; retrying in \(formatDelay(delay))."
                 log.log(.tunnel, "Web forwards dropped; reconnecting with a fresh SSH key.")
             } catch {
                 await cleanup()
+                isInBackoff = false
                 if Task.isCancelled || error is CancellationError { state = .off; return }
-                let budgetExpired = deadline.map { ContinuousClock.now >= $0 } ?? false
-                if recovering, !budgetExpired, settings.autoReconnect, WorkstationRecoveryReadiness.isPending(error) {
-                    reconnecting = true
+
+                // 1. Workstation readiness wait (bounded by recoveryBudget).
+                let readinessExpired = readinessDeadline.map { ContinuousClock.now >= $0 } ?? false
+                if recovering, !readinessExpired, settings.autoReconnect, WorkstationRecoveryReadiness.isPending(error) {
+                    if readinessDeadline == nil {
+                        readinessDeadline = ContinuousClock.now.advanced(by: recoveryBudget)
+                    }
                     readinessWait = true
                     attempt = 0
+                    pendingDelay = .seconds(15)
                     state = .starting
                     recoveryMessage = "Waiting for the workstation and SSM (up to 30 minutes). Turn Off Web Forwards cancels; stopped instances are not started."
                     continue
                 }
-                let isPortInUse: Bool = {
-                    if case .portInUse = error as? WebForwardsError { return true }
-                    return false
-                }()
-                let terminal = error is EC2Error || error is RemoteSSHError || error is AuthError
-                    || error is InstallationChange || error is CapabilityError
-                    || isPortInUse
-                    || platform.isRejectedAuthorization(error)
-                    || platform.isPermissionDenied(error)
+
+                // 2. Sign-in wait (immediate detection, resumes automatically on AuthorizationSession .ready).
+                let needsSignIn = (error as? AuthError) == .signInRequired
                     || (auth as? AuthorizationSession)?.status == .signInRequired
-                if !reconnecting || attempt >= maxReconnectAttempts || !settings.autoReconnect || terminal || budgetExpired {
+                    || platform.isRejectedAuthorization(error)
+                if needsSignIn, let session = auth as? AuthorizationSession {
+                    waitingForSignIn = true
+                    state = .starting
+                    errorMessage = error.localizedDescription
+                    recoveryMessage = "Waiting for sign-in to resume web forwards."
+                    do {
+                        try await session.waitForReady()
+                    } catch {
+                        waitingForSignIn = false
+                        state = .off
+                        return
+                    }
+                    if Task.isCancelled {
+                        waitingForSignIn = false
+                        state = .off
+                        return
+                    }
+                    waitingForSignIn = false
+                    attempt = 0
+                    recovering = true
+                    readinessWait = false
+                    readinessDeadline = nil
+                    pendingDelay = nil
+                    continue
+                }
+
+                // 3. Terminal errors (immediate .error, no retry).
+                let isTerminalWebError: Bool = {
+                    switch error as? WebForwardsError {
+                    case .invalidConfiguration, .keyPushFailed, .portInUse: return true
+                    default: return false
+                    }
+                }()
+                let terminal = isTerminalWebError
+                    || error is AuthError
+                    || error is EC2Error
+                    || error is RemoteSSHError
+                    || error is InstallationChange
+                    || error is CapabilityError
+                    || platform.isPermissionDenied(error)
+                    || needsSignIn
+                if terminal || !settings.autoReconnect || (readinessWait && readinessExpired) {
                     recoveryMessage = nil
+                    waitingForSignIn = false
                     errorMessage = error.localizedDescription
                     state = .error
                     log.log(.tunnel, "Web forwards could not connect.")
                     return
                 }
+
+                // 4. Transient retryable errors (capped exponential backoff on attempt 1 and drops).
+                attempt += 1
+                let delay = exponentialBackoff(attempt: attempt)
+                recovering = true
+                readinessWait = false
+                readinessDeadline = nil
+                pendingDelay = delay
+                state = .starting
+                isInBackoff = true
+                errorMessage = error.localizedDescription
+                recoveryMessage = "Retrying in \(formatDelay(delay)) after: \(error.localizedDescription)"
+                log.log(.tunnel, "Web forwards connect failed; retrying in \(formatDelay(delay)).")
             }
         }
         await cleanup()
         state = .off
+    }
+
+    private func exponentialBackoff(attempt: Int) -> Duration {
+        let exponent = max(0, min(attempt - 1, 10))
+        let baseSeconds = Double(reconnectBackoff.components.seconds) + Double(reconnectBackoff.components.attoseconds) / 1e18
+        let capSeconds = Double(maxReconnectBackoff.components.seconds) + Double(maxReconnectBackoff.components.attoseconds) / 1e18
+        let scaled = min(baseSeconds * pow(2.0, Double(exponent)), capSeconds)
+        return .seconds(scaled)
+    }
+
+    private func formatDelay(_ delay: Duration) -> String {
+        let seconds = max(1, Int(delay.components.seconds))
+        return "\(seconds)s"
     }
 
     private func establish(recovering: Bool) async throws {

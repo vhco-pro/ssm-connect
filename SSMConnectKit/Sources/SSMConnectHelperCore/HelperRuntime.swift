@@ -135,7 +135,7 @@ package struct HelperServices {
         web = WebForwardsStateMachine(platform: services.platform, profile: profile, settings: profiles.settings, log: log,
             auth: authorization, ec2: services.ec2, ssm: services.ssm, instanceConnect: services.instanceConnect,
             keyGenerator: services.keyGenerator, tunnel: services.sshTunnel, portProbe: services.portProbe,
-            writePAC: services.writePAC)
+            desiredStateStore: services.keyValues, writePAC: services.writePAC)
         let editorServices = services.editor
         let requests = services.requests
         editor = RemoteDevelopmentStateMachine(platform: services.platform, profile: profile, root: editorServices.root,
@@ -221,7 +221,9 @@ package struct HelperServices {
             // restores remembered editor access; a sign-in launch does not. It returns while the
             // restore runs, so the editor workflow stays free for Cancel Recovery.
             "appLaunch": spec("app") { arguments, _ in
-                self.editor.onLaunch(explicit: arguments["explicit"] == "true")
+                let explicit = arguments["explicit"] == "true"
+                self.editor.onLaunch(explicit: explicit)
+                self.web.onLaunch(explicit: explicit)
                 return ["state": self.editorState]
             },
             "stopWorkstation": spec("desktop", admit: { _ in try self.requireConnected() }) { _, events in
@@ -427,6 +429,7 @@ package struct HelperServices {
             "web.pendingChanges": String(web.pendingProfile != nil),
             "web.recoveryMessage": web.recoveryMessage ?? "",
             "web.error": web.errorMessage ?? "",
+            "web.waitingForSignIn": String(web.waitingForSignIn),
             "web.forwards": json(forwards),
             "web.unavailableForwards": json(web.unavailableForwards),
         ]
@@ -475,6 +478,12 @@ package struct HelperServices {
             case .on: return .done(["state": "on"])
             case .error: return .failed(HelperError(code: "webForwardsFailed", message: self.web.errorMessage ?? "Web forwards failed."))
             case .off: return .done(["state": "off"])
+            case .starting where self.web.isRetryingOrWaiting:
+                var result = ["state": self.web.state.rawValue]
+                if let message = self.web.recoveryMessage ?? self.web.errorMessage {
+                    result["message"] = message
+                }
+                return .done(result)
             default: return .running(self.web.state.rawValue)
             }
         }
@@ -740,16 +749,7 @@ package struct HelperServices {
 
     private func startWebForwards(_ events: EventSink) async throws -> [String: String] {
         web.connect()
-        return try await follow("web", events, cancel: {
-            self.web.stop()
-            await self.web.awaitStopped()
-        }) {
-            switch self.web.state {
-            case .on: return .done(["state": "on"])
-            case .error: return .failed(HelperError(code: "webForwardsFailed", message: self.web.errorMessage ?? "Web forwards failed."))
-            default: return .running(self.web.state.rawValue)
-            }
-        }
+        return try await followWeb(events)
     }
 
     private func stopWebForwards(_ events: EventSink) async throws -> [String: String] {

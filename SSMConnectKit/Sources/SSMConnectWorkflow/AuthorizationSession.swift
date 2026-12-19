@@ -25,6 +25,7 @@ public final class AuthorizationSession: AuthProviding {
     private var generation = 0
     private var attemptedInteractiveRecovery = false
     private var waiters: [UUID: (continuation: CheckedContinuation<AWSCredentials, Error>, canOpenSignIn: Bool)] = [:]
+    private var readyWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
 
     package init(platform: WorkflowPlatform, profile: ConnectionProfile, provider: AuthProviding,
          now: @escaping @Sendable () -> Date = { Date() },
@@ -86,6 +87,19 @@ public final class AuthorizationSession: AuthProviding {
         request = nil
         renewal = nil
         completeWaiters(.failure(CancellationError()))
+        completeReadyWaiters(.failure(CancellationError()))
+    }
+
+    package func waitForReady() async throws {
+        try Task.checkCancellation()
+        if status == .ready { return }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { readyWaiters[id] = $0 }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelReadyWaiter(id) }
+        }
     }
 
     package func authenticate(profile: ConnectionProfile) async throws -> AWSCredentials {
@@ -243,6 +257,7 @@ public final class AuthorizationSession: AuthProviding {
                 self.status = .ready
                 self.request = nil
                 self.completeWaiters(.success(credentials))
+                self.completeReadyWaiters(.success(()))
                 self.scheduleRenewal()
             } catch {
                 guard let self, self.generation == generation else { return }
@@ -254,6 +269,7 @@ public final class AuthorizationSession: AuthProviding {
                     if !interactive, needsSignIn {
                         self.openSignInIfNeeded()
                     }
+                    self.failNonInteractiveWaiters(AuthError.signInRequired)
                 } else {
                     let message: String
                     if let authError = error as? AuthError {
@@ -299,6 +315,23 @@ public final class AuthorizationSession: AuthProviding {
         let continuations = Array(waiters.values)
         waiters.removeAll()
         for waiter in continuations { waiter.continuation.resume(with: result) }
+    }
+
+    private func failNonInteractiveWaiters(_ error: Error) {
+        let nonInteractive = waiters.filter { !$0.value.canOpenSignIn }
+        for id in nonInteractive.keys {
+            waiters.removeValue(forKey: id)?.continuation.resume(throwing: error)
+        }
+    }
+
+    private func cancelReadyWaiter(_ id: UUID) {
+        readyWaiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    }
+
+    private func completeReadyWaiters(_ result: Result<Void, Error>) {
+        let continuations = Array(readyWaiters.values)
+        readyWaiters.removeAll()
+        for continuation in continuations { continuation.resume(with: result) }
     }
 }
 

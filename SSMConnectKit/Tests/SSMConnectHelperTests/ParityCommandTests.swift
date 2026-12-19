@@ -343,4 +343,63 @@ struct ParityCommandTests {
         #expect(Self.outcome(f, "open-free") == "completed")
         await HelperCommandTests.run(f, "x", "stopWebForwards")
     }
+
+    // MARK: Web forwards auto-recovery (AC-01, AC-07)
+
+    struct TransientFailingSSH: SSHTunnelProviding {
+        func unavailableCapabilities() -> [Capability] { [] }
+        func start(session: SSMSessionResponse, region: String, instanceId: String, user: String, keyPath: String,
+                   configuration: WebForwardsConfiguration) async throws -> TunnelHandle {
+            throw WebForwardsError.sshNotReady
+        }
+    }
+
+    @Test("AC-01: appLaunch(explicit: true) restores web forwards when desiredOn is true and stays off after stop")
+    func appLaunchRestoresWebForwardsWhenDesiredOn() async throws {
+        let keyValues = InMemoryKeyValueStore()
+        let f1 = try await HelperCommandTests.fixture(keyValues: keyValues)
+        try await HelperCommandTests.save(f1, HelperCommandTests.configured(webForwards: true))
+        await HelperCommandTests.run(f1, "w", "startWebForwards")
+        #expect(Self.outcome(f1, "w") == "completed")
+        #expect(f1.runtime.web.state == .on)
+        f1.runtime.web.terminateForQuit()
+
+        let f2 = try await HelperCommandTests.fixture(keyValues: keyValues)
+        await HelperCommandTests.run(f2, "l", "appLaunch", ["explicit": "true"])
+        #expect(Self.outcome(f2, "l") == "completed")
+        await Self.waitUntil(seconds: 5) { f2.runtime.web.state == .on }
+        #expect(f2.runtime.web.state == .on)
+        #expect(f2.runtime.details()["web.waitingForSignIn"] == "false")
+
+        await HelperCommandTests.run(f2, "stop", "stopWebForwards")
+        #expect(Self.outcome(f2, "stop") == "completed")
+        f2.runtime.web.terminateForQuit()
+
+        let f3 = try await HelperCommandTests.fixture(keyValues: keyValues)
+        await HelperCommandTests.run(f3, "l2", "appLaunch", ["explicit": "true"])
+        #expect(Self.outcome(f3, "l2") == "completed")
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(f3.runtime.web.state == .off)
+        #expect(f3.ssh.started.isEmpty)
+    }
+
+    @Test("AC-07: stopWebForwards succeeds without busy rejection while startWebForwards is retrying in backoff")
+    func stopWebForwardsSucceedsDuringBackoff() async throws {
+        let f = try await HelperCommandTests.fixture(sshProvider: TransientFailingSSH())
+        await Self.saveSettings(f, autoReconnect: true)
+        try await HelperCommandTests.save(f, HelperCommandTests.configured(webForwards: true))
+
+        await HelperCommandTests.run(f, "start", "startWebForwards")
+        #expect(Self.outcome(f, "start") == "completed")
+        #expect(f.runtime.web.state == .starting)
+        #expect(f.runtime.web.isRetryingOrWaiting)
+        let details = f.runtime.details()
+        #expect(details["web.waitingForSignIn"] == "false")
+        #expect(details["web.recoveryMessage"]?.isEmpty == false)
+
+        await HelperCommandTests.run(f, "stop", "stopWebForwards")
+        #expect(f.outbox.rejection("stop") == nil)
+        #expect(Self.outcome(f, "stop") == "completed")
+        #expect(f.runtime.web.state == .off)
+    }
 }
