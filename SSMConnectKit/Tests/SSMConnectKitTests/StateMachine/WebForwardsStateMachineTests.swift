@@ -908,7 +908,7 @@ struct WebForwardsStateMachineTests {
             WebForwardsError.invalidConfiguration("bad config"),
             WebForwardsError.keyPushFailed,
             WebForwardsError.portInUse("port 1080 busy"),
-            AuthError.roleAccessDenied(accountId: "123456789012", roleName: "Admin"),
+            AuthError.roleAccessDenied(accountId: "123456789012", roleName: "Admin", detail: nil),
             CapabilityError.missing(.sessionManagerPlugin),
             EC2Error.instanceTerminated(instanceId: "i-123"),
         ]
@@ -943,8 +943,24 @@ struct WebForwardsStateMachineTests {
         var profile = ConnectionProfile.example
         profile.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
 
-        let authProvider = MockAuthProvider()
-        authProvider.refreshResult = .failure(AuthError.signInRequired)
+        final class SignInGatedAuthProvider: AuthProviding, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _refreshResult: Result<AWSCredentials, Error> = .failure(AuthError.signInRequired)
+            private var _signInResult: Result<AWSCredentials, Error> = .success(.stub)
+            var refreshResult: Result<AWSCredentials, Error> {
+                get { lock.withLock { _refreshResult } }
+                set { lock.withLock { _refreshResult = newValue } }
+            }
+            var signInResult: Result<AWSCredentials, Error> {
+                get { lock.withLock { _signInResult } }
+                set { lock.withLock { _signInResult = newValue } }
+            }
+            func authenticate(profile: ConnectionProfile) async throws -> AWSCredentials { try signInResult.get() }
+            func refreshIfNeeded(profile: ConnectionProfile) async throws -> AWSCredentials { try refreshResult.get() }
+            func signIn(profile: ConnectionProfile) async throws -> AWSCredentials { try signInResult.get() }
+        }
+
+        let authProvider = SignInGatedAuthProvider()
         let session = AuthorizationSession(profile: profile, provider: authProvider)
 
         let store = InMemoryKeyValueStore()
