@@ -26,7 +26,7 @@ Web forwards currently stop permanently after a single failed start or after 3 c
 This feature makes web forwards self-healing while respecting the user's explicit on/off choice:
 
 - Each profile remembers whether the user last turned web forwards on or off, using the same per-profile key-value persistence pattern remote editor access already uses (`UserDefaults.standard` on macOS and `services.keyValues` in `HelperRuntime`).
-- On an explicit app launch, profiles whose desired web-forwards state is on restore automatically once valid credentials are available; profiles left off never turn on by themselves. Whether launch restore starts a stopped workstation or waits without starting it is Q1 below.
+- On an explicit app launch, profiles whose desired web-forwards state is on restore automatically once valid credentials are available; profiles left off never turn on by themselves, and launch restore never starts a stopped EC2 workstation (Q1: A, decided 2026-12-19).
 - Transient failures on both initial startup and mid-session drops retry with exponential backoff capped at a 2-minute ceiling (an initializer parameter on `WebForwardsStateMachine`, not a persisted setting) instead of stopping after 1 failed start or 3 drops. The existing 30-minute `recoveryBudget` applies only to workstation readiness waits, not overnight transport retries.
 - Configuration errors, key-push failures, refused permissions and terminated instances remain terminal and stop immediately in `Error`.
 - Expired sign-in keeps `state == .starting` with `waitingForSignIn = true` (preserving shell compatibility), detects `.signInRequired` immediately without waiting 5 minutes, and resumes automatically after the next successful sign-in.
@@ -72,7 +72,7 @@ Out:
 
 - Add `WebForwardsDesiredStateStore` alongside `EditorRecoveryStore.swift` in `SSMConnectWorkflow`, storing a per-profile boolean keyed by `profile.id`. Missing keys default to `false`, so upgrading from an earlier release never turns web forwards on unexpectedly. `MacOSWorkflow` (`MacOSWorkflow.swift:123-146`) injects `UserDefaults.standard` and `HelperRuntime` injects `services.keyValues`.
 - `connect()` sets `desiredOn = true` and persists it; user `stop()` sets `desiredOn = false`, cancels `task`, and persists it. Internal teardown (such as switching profiles or applying pending config) cancels `task` without clearing the previous profile's persisted `desiredOn`.
-- Add `onLaunch(explicit: Bool)` to `WebForwardsStateMachine`, registered with `AppLaunchHandler` and called from `HelperRuntime`'s `appLaunch` command (`HelperRuntime.swift:219-222`) alongside `editor.onLaunch`. When `explicit` is true, `profile.webForwards?.enabled == true`, and `desiredOn == true`, `onLaunch` calls `begin(recovering: true)` (or `recovering: false` if you choose Option B in Q1).
+- Add `onLaunch(explicit: Bool)` to `WebForwardsStateMachine`, registered with `AppLaunchHandler` and called from `HelperRuntime`'s `appLaunch` command (`HelperRuntime.swift:219-222`) alongside `editor.onLaunch`. When `explicit` is true, `profile.webForwards?.enabled == true`, and `desiredOn == true`, `onLaunch` calls `begin(recovering: true)` so launch restore uses `refreshIfNeeded` and never starts a stopped workstation (Q1: A).
 
 ### Retry loop, backoff and error classification
 
@@ -107,7 +107,7 @@ In `WebForwardsStateMachine.run` (`WebForwardsStateMachine.swift:172-245`):
 
 ## Acceptance Criteria
 
-- [ ] AC-01: Turning web forwards on persists `desiredOn = true` for that profile; calling `onLaunch(explicit: true)` on a fresh state machine restores web forwards automatically according to Q1's workstation-start policy.
+- [ ] AC-01: Turning web forwards on persists `desiredOn = true` for that profile; calling `onLaunch(explicit: true)` on a fresh state machine restores web forwards automatically without starting a stopped EC2 workstation.
 - [ ] AC-02: Turning web forwards off persists `desiredOn = false`; calling `onLaunch(explicit: true)` leaves web forwards `.off` with no auth or tunnel calls.
 - [ ] AC-03: A transient failure on attempt 1 retries with exponential backoff capped at `maxReconnectBackoff` instead of stopping in `.error`, and reaches `.on` once the failure clears.
 - [ ] AC-04: Repeated transient drops past 3 consecutive failures continue retrying with capped backoff (unbounded by `recoveryBudget`), reset the backoff delay after `.on`, and keep `recoveryBudget` enforced on workstation readiness waits (`REBUILD-09`).
@@ -119,7 +119,7 @@ In `WebForwardsStateMachine.run` (`WebForwardsStateMachine.swift:172-245`):
 
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Workflow and helper tests verifying `connect()` persists desired state, a fresh `WebForwardsStateMachine` / `HelperRuntime` receiving `appLaunch(explicit: true)` enters `.on` when the workstation is running, and follows Q1's policy when the workstation is stopped. |
+| AC-01 | Workflow and helper tests verifying `connect()` persists desired state, a fresh `WebForwardsStateMachine` / `HelperRuntime` receiving `appLaunch(explicit: true)` enters `.on` when the workstation is running, and never calls `ec2.startInstance` when the workstation is stopped. |
 | AC-02 | Workflow test verifying `stop()` clears desired state and subsequent `onLaunch(explicit: true)` stays `.off` with zero auth or tunnel calls. |
 | AC-03 | Workflow test with a fake `sleep` recorder where attempt 1 fails with `WebForwardsError.sshNotReady` and attempt 2 succeeds, verifying `.on` is reached and the recorded delay equals `reconnectBackoff`. |
 | AC-04 | Workflow test simulating 6 consecutive transient failures followed by success (verifying exponential delays capped at `maxReconnectBackoff` and reset after `.on`) plus existing `REBUILD-09` verifying `recoveryBudget` still bounds workstation readiness waits. |
@@ -133,16 +133,7 @@ None yet; written once the document is planned.
 
 ## Open Questions
 
-### Q1: Should launch restore start a stopped EC2 workstation, or wait without starting it?
-
-**Recommendation:** A. Wait without starting a stopped workstation (matching editor launch restore and keeping the existing 30-minute readiness wait).
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Never start a stopped workstation on launch restore** | Matches editor launch restore and avoids unexpected AWS compute starts after a reboot. | If the workstation is stopped when the user boots their PC, they still click Start once. |
-| **B. Auto-start the workstation on launch restore** | Zero clicks even when the workstation was stopped overnight. | Opening the laptop starts a billable EC2 instance automatically. |
-
-**Why this is yours:** Whether app launch may start a stopped EC2 instance is a cost and surprise-behavior decision.
+None. (Q1 settled 2026-12-19: Option A - never start a stopped EC2 workstation on launch restore; wait without starting it.)
 
 ## Review Log
 
@@ -151,6 +142,7 @@ None yet; written once the document is planned.
 | 2026-12-18 | R-1 | spec | `c66179b` | unknown | procedural | 4 blocking, 3 should-fix; model identity not attested |
 | 2026-12-18 | R-2 | spec | `d68f020` | unknown | procedural | 1 blocking, 2 should-fix, 1 nit; model identity not attested |
 | 2026-12-18 | R-3 | spec | `7add2a2` | unknown | procedural | NO FINDINGS; model identity not attested |
+| 2026-12-19 | R-3 | spec | `c9ebade` | n/a | n/a | accepted by owner (Q1: A) |
 
 ### R-1
 

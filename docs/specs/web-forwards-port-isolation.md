@@ -36,9 +36,9 @@ This feature isolates port collisions:
 - The SSH command omits busy local forwards so SOCKS (`-D`) and all free local forwards (`-L`) still bind and serve traffic.
 - Unavailable forwards are exposed in `WebForwardsStateMachine`, in `HelperRuntime.details()` under `"web.unavailableForwards"`, and as disabled/unavailable items in the macOS, Windows and Linux tray menus; `openForward` refuses to open an unavailable forward so users are never routed to the colliding process.
 - A SOCKS port collision still fails web forwards immediately with a clear port-in-use error before any AWS call, because the PAC file routes browser traffic through SOCKS.
-- Unavailable forwards are rechecked on the next reconnect or explicit retry, or on a periodic check if you choose Option B in Q1.
+- Unavailable forwards are rechecked on the next reconnect or explicit retry without background polling or mid-session SSH restarts (Q1: A, decided 2026-12-19).
 
-No live AWS, browser or OS elevation is required. Existing single-process SSH transport and PAC generation stay unchanged. R-2 spec review returned 0 blocking and 2 should-fix findings, both applied here. All tests in the Test Plan are planned unit and workflow tests using local sockets and fakes. Acceptance authorizes breaking this spec into tasks and implementing it on a feature branch; shipping and merging remain separate approvals.
+No live AWS, browser or OS elevation is required. Existing single-process SSH transport and PAC generation stay unchanged. R-2 spec review returned 0 blocking and 2 should-fix findings, both applied here; owner accepted Q1: A on 2026-12-19. All tests in the Test Plan are planned unit and workflow tests using local sockets and fakes. Acceptance authorizes breaking this spec into tasks and implementing it on a feature branch; shipping and merging remain separate approvals.
 
 ### Background
 
@@ -59,7 +59,7 @@ In:
 - Best-effort owning-process lookup on macOS, Linux and Windows when a port is busy, degrading cleanly to name and port alone if process inspection is unavailable or denied.
 - Filtering busy local forwards out of the `WebForwardsConfiguration` passed to `SSHArguments.webForwards`, while keeping `-o ExitOnForwardFailure=yes` and tunnel-level `TunnelError.localPortInUse` checks as a defence-in-depth guard.
 - Exposing per-forward unavailable status on `WebForwardsStateMachine` (`unavailableForwards`) and in `HelperRuntime.details()` under `"web.unavailableForwards"`, gating `HelperRuntime.openForward` against opening unavailable forwards, and rendering unavailable forwards as disabled with their reason in macOS `MenuContentView`, Windows `TrayMenu` and Linux `tray.cpp`.
-- Rechecking unavailable forwards on reconnect or explicit restart (plus optional background recheck depending on Q1).
+- Rechecking unavailable forwards on reconnect or explicit restart (no background polling, per Q1: A).
 
 Out:
 
@@ -130,16 +130,7 @@ None yet; written once the document is planned.
 
 ## Open Questions
 
-### Q1: When should an unavailable local forward be rechecked while SOCKS is already running?
-
-**Recommendation:** A. Recheck on reconnect or manual retry only, without restarting a healthy SSH tunnel in the background.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Recheck on reconnect or manual retry** | Zero disruption to active SOCKS browsing and open tabs; simple state machine with no background timer. | A freed local forward stays unavailable until the next reconnect or the user clicks Restart/Retry. |
-| **B. Periodic background poll that restarts SSH when a port frees** | Freed forwards come back automatically without user action. | Restarting the single SSH process drops active SOCKS connections momentarily and adds a background timer. |
-
-**Why this is yours:** Choosing between automatic restoration and avoiding mid-session SOCKS blips is a user-experience trade-off.
+None. (Q1 settled 2026-12-19: Option A - recheck unavailable local forwards only on reconnect or manual retry, without background polling or mid-session SSH restarts.)
 
 ## Review Log
 
@@ -147,6 +138,7 @@ None yet; written once the document is planned.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-18 | R-1 | spec | `7329e5c` | unknown | procedural | 3 blocking, 4 should-fix; model identity not attested |
 | 2026-12-18 | R-2 | spec | `72f7aa4` | unknown | procedural | 0 blocking, 2 should-fix; model identity not attested |
+| 2026-12-19 | R-2 | spec | `f9c7b16` | n/a | n/a | accepted by owner (Q1: A) |
 
 ### R-1
 
