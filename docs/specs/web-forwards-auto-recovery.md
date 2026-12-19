@@ -108,7 +108,8 @@ In `WebForwardsStateMachine.run` (`WebForwardsStateMachine.swift:172-245`):
 
 ## Acceptance Criteria
 
-- [ ] AC-01: Turning web forwards on persists `desiredOn = true` for that profile; calling `onLaunch(explicit: true)` on a fresh state machine restores web forwards automatically without starting a stopped EC2 workstation.
+- [x] AC-01: Turning web forwards on persists `desiredOn = true` for that profile; calling `onLaunch(explicit: true)` on a fresh state machine restores web forwards automatically without starting a stopped EC2 workstation.
+      Evidence: Full `swift test --package-path SSMConnectKit` passed (exit 0), including `launchRestoreRespectsDesiredStateAndNeverStartsStoppedWorkstation` and `appLaunchRestoresWebForwardsWhenDesiredOn` verifying persisted `desiredOn = true`, automatic restore on `appLaunch(explicit: true)`, and zero `ec2.startInstance` calls for stopped workstations.
 - [x] AC-02: Turning web forwards off persists `desiredOn = false`; calling `onLaunch(explicit: true)` leaves web forwards `.off` with no auth or tunnel calls.
       Evidence: `swift test --package-path SSMConnectKit --filter "WebForwardsStateMachineTests|AuthorizationSessionTests"` passed (40/40 tests), including `launchRestoreRespectsDesiredStateAndNeverStartsStoppedWorkstation` verifying `stop()` persists `desiredOn = false` and `onLaunch(explicit: true)` stays `.off` with zero tunnel/auth calls.
 - [x] AC-03: A transient failure on attempt 1 retries with exponential backoff capped at `maxReconnectBackoff` instead of stopping in `.error`, and reaches `.on` once the failure clears.
@@ -119,7 +120,8 @@ In `WebForwardsStateMachine.run` (`WebForwardsStateMachine.swift:172-245`):
       Evidence: `swift test --package-path SSMConnectKit --filter "WebForwardsStateMachineTests|AuthorizationSessionTests"` passed (40/40 tests), including `terminalErrorsDoNotRetry` verifying immediate `.error` and zero sleeps across all terminal errors (plus `portInUse`).
 - [x] AC-06: When sign-in expires during non-interactive refresh, web forwards enter `waitingForSignIn` immediately (without waiting `timeouts.authenticate`) and resume automatically after `AuthorizationSession` completes sign-in.
       Evidence: `swift test --package-path SSMConnectKit --filter "WebForwardsStateMachineTests|AuthorizationSessionTests"` passed (40/40 tests), including `signInExpiryWaitsAndResumesOnReady` verifying immediate `waitingForSignIn` (< 5s vs 300s timeout) and automatic resume to `.on` once `AuthorizationSession` transitions to `.ready`.
-- [ ] AC-07: While retrying or waiting for sign-in, `recoveryMessage` / `errorMessage` (`web.recoveryMessage` / `web.error` / `web.waitingForSignIn`) expose the status, `openBrowser` settles without hanging, and `HelperRuntime` accepts `stopWebForwards` without returning `"busy"`.
+- [x] AC-07: While retrying or waiting for sign-in, `recoveryMessage` / `errorMessage` (`web.recoveryMessage` / `web.error` / `web.waitingForSignIn`) expose the status, `openBrowser` settles without hanging, and `HelperRuntime` accepts `stopWebForwards` without returning `"busy"`.
+      Evidence: Full `swift test --package-path SSMConnectKit` passed (exit 0) and `node scripts/check-macos-parity.mjs` passed (103 controls), including `openBrowserSettlesAndProfileSwitchPreservesDesiredState` and `stopWebForwardsSucceedsDuringBackoff` verifying `web.recoveryMessage`/`web.error`/`web.waitingForSignIn`, `openBrowser` settling, profile-switch `desiredOn` preservation, and `stopWebForwards` succeeding without `"busy"`.
 
 ## Test Plan
 
@@ -141,7 +143,8 @@ In `WebForwardsStateMachine.run` (`WebForwardsStateMachine.swift:172-245`):
       Evidence: `swift test --package-path SSMConnectKit --filter "WebForwardsStateMachineTests|AuthorizationSessionTests"` passed (40/40 tests in 2 suites).
 - [x] T3 `SSMConnectKit/Tests/SSMConnectHelperTests/ParityCommandTests.swift` - add failing helper tests for `appLaunch` restoring web forwards when `desiredOn == true`, `"web.waitingForSignIn"` in `details()`, and `stopWebForwards` succeeding without `"busy"` while `startWebForwards` or `applyWebChanges` is retrying; fails before helper integration exists (AC-01, AC-07)
       Evidence: `swift test --package-path SSMConnectKit --filter appLaunchRestoresWebForwardsWhenDesiredOn` failed as expected before T4 (`f2.runtime.web.state == .on` was `.off`, `details()["web.waitingForSignIn"]` was `nil`).
-- [ ] T4 `SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift` - wire `services.keyValues` desired-state store, call `web.onLaunch(explicit:)` in `appLaunch`, emit `"web.waitingForSignIn"` in `details()`, and release `"web"` workflow lock in `followWeb(events)` on `web.isRetryingOrWaiting`; T3 and full `SSMConnectKit` tests pass (AC-01, AC-07)
+- [x] T4 `SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift` - wire `services.keyValues` desired-state store, call `web.onLaunch(explicit:)` in `appLaunch`, emit `"web.waitingForSignIn"` in `details()`, and release `"web"` workflow lock in `followWeb(events)` on `web.isRetryingOrWaiting`; T3 and full `SSMConnectKit` tests pass (AC-01, AC-07)
+      Evidence: Full `swift test --package-path SSMConnectKit` passed (exit 0) and `node scripts/check-macos-parity.mjs` passed (103 controls).
 
 ## Open Questions
 
