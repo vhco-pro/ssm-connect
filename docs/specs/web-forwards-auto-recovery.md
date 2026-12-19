@@ -129,7 +129,10 @@ In `WebForwardsStateMachine.run` (`WebForwardsStateMachine.swift:172-245`):
 
 ## Tasks
 
-None yet; written once the document is planned.
+- [ ] T1 `SSMConnectKit/Tests/SSMConnectKitTests/StateMachine/WebForwardsStateMachineTests.swift` - add failing workflow tests for desired-state persistence and launch restore without starting stopped workstations, attempt-1 and unbounded capped exponential backoff, terminal error classification (preserving `portInUse` and `keyPushFailed`), immediate `.signInRequired` detection and `.ready` resume, `openBrowser` settling during backoff, and synchronous profile-switch handoff preserving old `desiredOn`; fails before auto-recovery exists (AC-01, AC-02, AC-03, AC-04, AC-05, AC-06, AC-07)
+- [ ] T2 `SSMConnectKit/Sources/SSMConnectWorkflow/`, `SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift` - add `WebForwardsDesiredStateStore`, `onLaunch(explicit:)`, capped exponential backoff (`maxReconnectBackoff = .seconds(120)`), ordered error classification (readiness -> sign-in wait -> terminal -> transient), `AuthorizationSession` immediate non-interactive `.signInRequired` failure + `.ready` observer, `waitingForSignIn`/`isRetryingOrWaiting`, `openBrowser` settling, synchronous profile-switch handoff (clearing `unavailableForwards` without clearing old `desiredOn`), and macOS `UserDefaults.standard` wiring; T1 and `WebForwardsStateMachineTests` pass (AC-01, AC-02, AC-03, AC-04, AC-05, AC-06, AC-07)
+- [ ] T3 `SSMConnectKit/Tests/SSMConnectHelperTests/ParityCommandTests.swift` - add failing helper tests for `appLaunch` restoring web forwards when `desiredOn == true`, `"web.waitingForSignIn"` in `details()`, and `stopWebForwards` succeeding without `"busy"` while `startWebForwards` or `applyWebChanges` is retrying; fails before helper integration exists (AC-01, AC-07)
+- [ ] T4 `SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift` - wire `services.keyValues` desired-state store, call `web.onLaunch(explicit:)` in `appLaunch`, emit `"web.waitingForSignIn"` in `details()`, and release `"web"` workflow lock in `followWeb(events)` on `web.isRetryingOrWaiting`; T3 and full `SSMConnectKit` tests pass (AC-01, AC-07)
 
 ## Open Questions
 
@@ -145,6 +148,7 @@ None. (Q1 settled 2026-12-19: Option A - never start a stopped EC2 workstation o
 | 2026-12-19 | R-4 | spec | `23595ff` | unknown | procedural | 1 blocking (malformed acceptance row), 1 nit; model identity not attested |
 | 2026-12-19 | R-5 | spec | `e80aecf` | unknown | procedural | NO FINDINGS; model identity not attested |
 | 2026-12-19 | R-5 | spec | `e80aecf` | n/a | n/a | accepted by owner |
+| 2026-12-19 | R-6 | spec | `05fc23c` | unknown | procedural | 0 blocking, 2 should-fix, 1 nit (drift re-review after #67); model identity not attested |
 
 ### R-1
 
@@ -250,6 +254,29 @@ PROPOSAL: Update `status_description` and the Owner summary validation sentence 
 ### R-5
 
 NO FINDINGS
+
+### R-6
+
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope (In), Design (Retry loop, backoff and error classification)
+EVIDENCE: Commit `05fc23c` added `WebForwardsError.portInUse` (`SSMConnectKit/Sources/SSMConnectWorkflow/SSHAccess.swift:6`) and classified it as terminal in `WebForwardsStateMachine.run` (`SSMConnectKit/Sources/SSMConnectWorkflow/WebForwardsStateMachine.swift:234-240`), verified by `busySocksPortFailsBeforeAWS`, `allLocalForwardsBusyFailsBeforeAWS`, and `busySocksPortTerminalOnAutoReconnect` (`SSMConnectKit/Tests/SSMConnectKitTests/StateMachine/WebForwardsStateMachineTests.swift:542-593, 722-751`). Scope (In) (`docs/specs/web-forwards-auto-recovery.md:57`) and Design step 3 (`docs/specs/web-forwards-auto-recovery.md:85`) enumerate the exact terminal error list without `WebForwardsError.portInUse`, so following step 3 literally drops `isPortInUse` and sends `portInUse` into step 4 transient retries.
+PROPOSAL: Add `WebForwardsError.portInUse` to the Terminal list in Design step 3 and Scope (In) so the error-classification rewrite preserves port-isolation behavior.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design (Concurrency, partial failure and rollback)
+EVIDENCE: Commit `05fc23c` added `unavailableForwards` on `WebForwardsStateMachine` (`SSMConnectKit/Sources/SSMConnectWorkflow/WebForwardsStateMachine.swift:17`), which is cleared in `stop()` (`WebForwardsStateMachine.swift:157`) and read by `HelperRuntime.details()` (`SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift:431`) and `MenuContentView.localForwardRows(for:)` (`SSMConnectKit/Sources/SSMConnectUI/MenuContentView.swift:357-368`) even when `state == .off`. Design (`docs/specs/web-forwards-auto-recovery.md:105`) clears only `pendingProfile`, `pacURL`, and `boundTarget` on a profile switch (`profile.id != self.profile.id`), leaving the previous profile's `unavailableForwards` populated when switching to a profile with `desiredOn == false`.
+PROPOSAL: Clear `unavailableForwards` alongside `pendingProfile`, `pacURL`, and `boundTarget` during a profile switch in `apply(profile:settings:)`.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: nit
+WHERE: Context (Background), Design (Desired-state persistence and launch restore, Retry loop, backoff and error classification, Workflow lock release and openBrowser settling, Concurrency, partial failure and rollback)
+EVIDENCE: Commit `05fc23c` shifted cited line numbers in `WebForwardsStateMachine.swift` (now lines 47-48, 73-95, 107-110, 177-255, and 273-275), `HelperRuntime.swift` (now lines 223-226, 232-235, 428-429, 461-481, and 741-753), and `MacOSWorkflow.swift` (now lines 132-158). None of the shifts change the cited symbols or behavior.
+PROPOSAL: Update the shifted `file:line` citations when the document is next edited.
 
 ## Sources
 
