@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "Claimed on feat/web-forwards-auto-recovery on 2026-12-19; implementing T1 to T4."
+status: complete
+status_description: "Implemented T1 to T4, verified by independent R-7 implementation review (7/7 criteria met, NO FINDINGS), and passed vh-adlc gate complete."
 issue: https://github.com/vhco-pro/ssm-connect/issues/59
 branch: feat/web-forwards-auto-recovery
 goal: "Web forwards remember each profile's desired on/off state across relaunches, keep retrying transient startup and runtime failures with bounded backoff, and resume automatically after sign-in."
@@ -161,6 +161,7 @@ None. (Q1 settled 2026-12-19: Option A - never start a stopped EC2 workstation o
 | 2026-12-19 | R-5 | spec | `e80aecf` | unknown | procedural | NO FINDINGS; model identity not attested |
 | 2026-12-19 | R-5 | spec | `e80aecf` | n/a | n/a | accepted by owner |
 | 2026-12-19 | R-6 | spec | `05fc23c` | unknown | procedural | 0 blocking, 2 should-fix, 1 nit (drift re-review after #67); model identity not attested |
+| 2026-12-19 | R-7 | implementation | `e0e15e7` | unknown | procedural | 7/7 met (AC-01..AC-07), NO FINDINGS; model identity not attested |
 
 ### R-1
 
@@ -289,6 +290,38 @@ SEVERITY: nit
 WHERE: Context (Background), Design (Desired-state persistence and launch restore, Retry loop, backoff and error classification, Workflow lock release and openBrowser settling, Concurrency, partial failure and rollback)
 EVIDENCE: Commit `05fc23c` shifted cited line numbers in `WebForwardsStateMachine.swift` (now lines 47-48, 73-95, 107-110, 177-255, and 273-275), `HelperRuntime.swift` (now lines 223-226, 232-235, 428-429, 461-481, and 741-753), and `MacOSWorkflow.swift` (now lines 132-158). None of the shifts change the cited symbols or behavior.
 PROPOSAL: Update the shifted `file:line` citations when the document is next edited.
+
+### R-7
+
+CRITERION: AC-01 Turning web forwards on persists `desiredOn = true` for that profile; calling `onLaunch(explicit: true)` on a fresh state machine restores web forwards automatically without starting a stopped EC2 workstation.
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit` (exit 0; 418 tests across 49 suites passed, including `launchRestoreRespectsDesiredStateAndNeverStartsStoppedWorkstation` in 1.024s and `appLaunchRestoresWebForwardsWhenDesiredOn` in 0.239s) plus source inspection of `WebForwardsDesiredStateStore.swift`, `WebForwardsStateMachine.swift:173-183,421-422`, `MacOSWorkflow.swift:136`, and `HelperRuntime.swift:138,224-226`, `SSMConnectKit` at `e0e15e7`, confirmed `connect()` persists `desiredOn = true`, `onLaunch(explicit: true)` restores running workstations automatically via `begin(recovering: true)` and never calls `ec2.startInstance` (`startCount == 0`) on stopped workstations, tested with fake AWS/SSH providers.
+
+CRITERION: AC-02 Turning web forwards off persists `desiredOn = false`; calling `onLaunch(explicit: true)` leaves web forwards `.off` with no auth or tunnel calls.
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit` (exit 0; `launchRestoreRespectsDesiredStateAndNeverStartsStoppedWorkstation` passed in 1.024s and `appLaunchRestoresWebForwardsWhenDesiredOn` passed in 0.239s) plus source inspection of `WebForwardsStateMachine.swift:173-177,211-214`, `SSMConnectKit` at `e0e15e7`, confirmed `stop()` clears `desiredOn` and `onLaunch(explicit: true)` returns early before `begin(recovering: true)`, leaving `state == .off` with `ec2AfterStop.resolveCount == 0` and `f3.ssh.started.isEmpty`, unit tests do not directly assert an auth call counter on `web3` though early return before task creation makes auth and tunnel calls impossible.
+
+CRITERION: AC-03 A transient failure on attempt 1 retries with exponential backoff capped at `maxReconnectBackoff` instead of stopping in `.error`, and reaches `.on` once the failure clears.
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit` (exit 0; `exponentialBackoffRetriesAttemptOneAndResetsAfterSuccess` passed in 0.936s) plus source inspection of `WebForwardsStateMachine.swift:360-384`, `SSMConnectKit` at `e0e15e7`, confirmed attempt-1 `WebForwardsError.sshNotReady` enters exponential backoff capped at `maxReconnectBackoff` (`.seconds(120)`) with recorded delays `[5s, 10s, 20s, 40s, 80s, 120s]` and reaches `.on` when the failure clears, verified with injected fake `sleep` recorder.
+
+CRITERION: AC-04 Repeated transient drops past 3 consecutive failures continue retrying with capped backoff (unbounded by `recoveryBudget`), reset the backoff delay after `.on`, and keep `recoveryBudget` enforced on workstation readiness waits (`REBUILD-09`).
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit` (exit 0; `exponentialBackoffRetriesAttemptOneAndResetsAfterSuccess` passed in 0.936s and `REBUILD-09: Native readiness recovery is bounded and never starts a stopped workstation` with 2 test cases passed in 1.056s) plus source inspection of `WebForwardsStateMachine.swift:263-266,279-285,293-304,361-366`, `SSMConnectKit` at `e0e15e7`, confirmed 6 consecutive transient failures retry past 3 attempts without `recoveryBudget` enforcement, reset `attempt = 0` on `.on` (post-drop delays `[5s, 10s]`), and keep `recoveryBudget` enforced on readiness waits, verified with fake `sleep` and fake clock budget.
+
+CRITERION: AC-05 Terminal failures (`WebForwardsError.invalidConfiguration`, `WebForwardsError.keyPushFailed`, permission denied, `CapabilityError`, `EC2Error.instanceTerminated`) stop immediately in `.error` with zero retry sleeps.
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit` (exit 0; `terminalErrorsDoNotRetry` passed in 0.941s and `permissionError` passed) plus source inspection of `WebForwardsStateMachine.swift:336-358`, `SSMConnectKit` at `e0e15e7`, confirmed immediate `.error` transition with zero retry sleeps for `invalidConfiguration`, `keyPushFailed`, `portInUse`, `AuthError.roleAccessDenied`, `CapabilityError.missing(.sessionManagerPlugin)`, `EC2Error.instanceTerminated`, and `platform.isPermissionDenied(error)`, `terminalErrorsDoNotRetry` tests `AuthError.roleAccessDenied` and `keyPushFailed` rather than a separate `AWSServiceError` permission-denied case though `platform.isPermissionDenied(error)` is checked directly in `terminal`.
+
+CRITERION: AC-06 When sign-in expires during non-interactive refresh, web forwards enter `waitingForSignIn` immediately (without waiting `timeouts.authenticate`) and resume automatically after `AuthorizationSession` completes sign-in.
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit` (exit 0; `signInExpiryWaitsAndResumesOnReady` passed in 0.922s) plus source inspection of `AuthorizationSession.swift:93-103,111-116,257-273,320-335` and `WebForwardsStateMachine.swift:306-334`, `SSMConnectKit` at `e0e15e7`, confirmed non-interactive refresh fails waiters immediately with `AuthError.signInRequired`, `WebForwardsStateMachine` sets `waitingForSignIn = true` in under 5s (vs 300s `timeouts.authenticate`), and resumes to `.on` once `AuthorizationSession` transitions to `.ready`, tested with `SignInGatedAuthProvider`.
+
+CRITERION: AC-07 While retrying or waiting for sign-in, `recoveryMessage` / `errorMessage` (`web.recoveryMessage` / `web.error` / `web.waitingForSignIn`) expose the status, `openBrowser` settles without hanging, and `HelperRuntime` accepts `stopWebForwards` without returning `"busy"`.
+VERDICT: met
+EVIDENCE: `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --package-path SSMConnectKit` (exit 0; `openBrowserSettlesAndProfileSwitchPreservesDesiredState` passed in 0.921s and `stopWebForwardsSucceedsDuringBackoff` passed in 0.076s) and `node /Users/michielvh/code/ssm-connect/scripts/check-macos-parity.mjs` (exit 0; `macOS parity: 103 controls, all in the inventory`) plus source inspection of `WebForwardsStateMachine.swift:20,86-112,145-152,311-314,368-370` and `HelperRuntime.swift:430-432,464-490,750-753`, `SSMConnectKit` at `e0e15e7`, confirmed status keys are emitted, `openBrowser` settles on `isRetryingOrWaiting`, profile switch preserves old `desiredOn` and clears `unavailableForwards`, and `stopWebForwards` succeeds without `"busy"` while `followWeb` exits on `isRetryingOrWaiting`, `applyWebChanges` shares `followWeb(events)` by code inspection while the helper test exercises `startWebForwards`.
+
+NO FINDINGS
 
 ## Sources
 
