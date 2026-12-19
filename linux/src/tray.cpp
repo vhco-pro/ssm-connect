@@ -68,7 +68,9 @@ void Tray::refresh() {
     for (const QJsonValue &value : forwards) {
         const QJsonObject forward = value.toObject();
         const QString name = forward.value("name").toString();
-        const QString key = name + QStringLiteral(":") + forward.value("localPort").toString();
+        const QJsonValue portValue = forward.value("localPort");
+        const QString port = portValue.isString() ? portValue.toString() : QString::number(portValue.toInt());
+        const QString key = name + QStringLiteral(":") + port;
         const QString id = forwardAnchor_->objectName();
         if (unavailableByKey.contains(key)) {
             auto *disabledItem = new QAction(unavailableByKey.value(key), menu_.get());
