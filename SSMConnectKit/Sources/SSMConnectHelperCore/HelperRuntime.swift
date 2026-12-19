@@ -14,6 +14,7 @@ package struct HelperServices {
     package var instanceConnect: InstanceConnectProviding
     package var tunnel: TunnelProvider
     package var sshTunnel: SSHTunnelProviding
+    package var portProbe: LocalPortProbing
     package var keyGenerator: SSHKeyGenerating
     package var dcv: DCVLaunching
     package var readiness: WorkstationReadinessProbing
@@ -58,7 +59,8 @@ package struct HelperServices {
 
     package init(platform: WorkflowPlatform, auth: AuthProviding, ec2: EC2Providing, ssm: SSMProviding,
                  secrets: SecretsProviding, instanceConnect: InstanceConnectProviding, tunnel: TunnelProvider,
-                 sshTunnel: SSHTunnelProviding, keyGenerator: SSHKeyGenerating, dcv: DCVLaunching,
+                 sshTunnel: SSHTunnelProviding, portProbe: LocalPortProbing = AlwaysAvailableLocalPortProbe(),
+                 keyGenerator: SSHKeyGenerating, dcv: DCVLaunching,
                  readiness: WorkstationReadinessProbing, tunnelListener: TunnelListenerProbing,
                  instanceIds: InstanceIdPersisting, keyValues: any KeyValueStoring, profileFiles: ProfileFileAccessing,
                  pasteboard: Pasteboard, notifier: Notifying,
@@ -73,6 +75,7 @@ package struct HelperServices {
         self.instanceConnect = instanceConnect
         self.tunnel = tunnel
         self.sshTunnel = sshTunnel
+        self.portProbe = portProbe
         self.keyGenerator = keyGenerator
         self.dcv = dcv
         self.readiness = readiness
@@ -131,7 +134,8 @@ package struct HelperServices {
             profile: profile, settings: profiles.settings, reconnectNotificationDelay: reconnectNotificationDelay)
         web = WebForwardsStateMachine(platform: services.platform, profile: profile, settings: profiles.settings, log: log,
             auth: authorization, ec2: services.ec2, ssm: services.ssm, instanceConnect: services.instanceConnect,
-            keyGenerator: services.keyGenerator, tunnel: services.sshTunnel, writePAC: services.writePAC)
+            keyGenerator: services.keyGenerator, tunnel: services.sshTunnel, portProbe: services.portProbe,
+            writePAC: services.writePAC)
         let editorServices = services.editor
         let requests = services.requests
         editor = RemoteDevelopmentStateMachine(platform: services.platform, profile: profile, root: editorServices.root,

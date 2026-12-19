@@ -129,3 +129,12 @@ func tcpConnects(port: UInt16) -> Bool {
     }
     return result == 0
 }
+
+/// Cross-platform loopback TCP connect probe for local web-forward ports.
+package struct HelperLocalPortProbe: LocalPortProbing {
+    package init() {}
+    package func probe(port: Int) -> PortProbeResult {
+        guard let value = UInt16(exactly: port), tcpConnects(port: value) else { return .available }
+        return .inUse(ownerProcess: nil)
+    }
+}

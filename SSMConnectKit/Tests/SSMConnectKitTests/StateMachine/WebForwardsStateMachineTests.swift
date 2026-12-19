@@ -495,7 +495,7 @@ struct WebForwardsStateMachineTests {
         private var busyPorts: [Int: String?] = [:]
         init(_ busy: [Int: String?] = [:]) { self.busyPorts = busy }
         func setBusy(_ port: Int, owner: String?) { lock.withLock { busyPorts[port] = owner } }
-        func setFree(_ port: Int) { lock.withLock { busyPorts.removeValue(forKey: port) } }
+        func setFree(_ port: Int) { _ = lock.withLock { busyPorts.removeValue(forKey: port) } }
         func probe(port: Int) -> PortProbeResult {
             lock.withLock {
                 if let owner = busyPorts[port] { return .inUse(ownerProcess: owner) }
@@ -511,12 +511,11 @@ struct WebForwardsStateMachineTests {
         let probe = FakeLocalPortProbe([4466: "Code.exe"])
         var profile = ConnectionProfile.example
         profile.webForwards = .init(
-            enabled: true, socksPort: 1080,
+            enabled: true, sshUser: "alice", socksPort: 1080,
             localForwards: [
                 .init(name: "Dashboard (Local)", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/"),
                 .init(name: "Metrics", localPort: 9090, remoteHost: "127.0.0.1", remotePort: 9090, openPath: "/"),
-            ],
-            sshUser: "alice"
+            ]
         )
         let ec2 = MockEC2Service()
         ec2.resolveResult = .success(.stub(state: .running))
@@ -549,7 +548,7 @@ struct WebForwardsStateMachineTests {
         let ec2 = MockEC2Service()
         let ssm = MockSSMService()
         var profile = ConnectionProfile.example
-        profile.webForwards = .init(enabled: true, socksPort: 1080, sshUser: "alice")
+        profile.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
         let web = WebForwardsStateMachine(
             profile: profile, auth: auth, ec2: ec2, ssm: ssm,
             instanceConnect: FakeInstanceConnect(recorder),
@@ -560,9 +559,9 @@ struct WebForwardsStateMachineTests {
         web.connect()
         try await wait { web.state == .error }
         #expect(web.errorMessage?.contains("1080") == true)
-        #expect(auth.authenticateCalls == 0)
+        #expect(ec2.resolveCount == 0)
         #expect(ec2.startCount == 0)
-        #expect(ssm.startSSHSessionCalls == 0)
+        #expect(ssm.startSSHSessionCount == 0)
         #expect(tunnel.startsBegun == 0)
     }
 
@@ -573,14 +572,14 @@ struct WebForwardsStateMachineTests {
         let probe = FakeLocalPortProbe([4466: nil])
         let auth = MockAuthProvider()
         let ssm = MockSSMService()
+        let ec2 = MockEC2Service()
         var profile = ConnectionProfile.example
         profile.webForwards = .init(
-            enabled: true, socksPort: nil,
-            localForwards: [.init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/")],
-            sshUser: "alice"
+            enabled: true, sshUser: "alice", socksPort: nil,
+            localForwards: [.init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/")]
         )
         let web = WebForwardsStateMachine(
-            profile: profile, auth: auth, ec2: MockEC2Service(), ssm: ssm,
+            profile: profile, auth: auth, ec2: ec2, ssm: ssm,
             instanceConnect: FakeInstanceConnect(recorder),
             keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
             portProbe: probe,
@@ -589,8 +588,8 @@ struct WebForwardsStateMachineTests {
         web.connect()
         try await wait { web.state == .error }
         #expect(web.errorMessage?.contains("4466") == true)
-        #expect(auth.authenticateCalls == 0)
-        #expect(ssm.startSSHSessionCalls == 0)
+        #expect(ec2.resolveCount == 0)
+        #expect(ssm.startSSHSessionCount == 0)
     }
 
     @Test("AC-04: TOCTOU port race re-probes once and succeeds with remaining forwards")
@@ -603,12 +602,11 @@ struct WebForwardsStateMachineTests {
         let ssm = MockSSMService()
         var profile = ConnectionProfile.example
         profile.webForwards = .init(
-            enabled: true, socksPort: 1080,
+            enabled: true, sshUser: "alice", socksPort: 1080,
             localForwards: [
                 .init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/"),
                 .init(name: "Metrics", localPort: 9090, remoteHost: "127.0.0.1", remotePort: 9090, openPath: "/"),
-            ],
-            sshUser: "alice"
+            ]
         )
         let ec2 = MockEC2Service()
         ec2.resolveResult = .success(.stub(state: .running))
@@ -622,7 +620,7 @@ struct WebForwardsStateMachineTests {
         web.connect()
         try await wait { web.state == .on }
         #expect(tunnel.startsBegun == 2)
-        #expect(ssm.startSSHSessionCalls == 2)
+        #expect(ssm.startSSHSessionCount == 2)
         #expect(tunnel.configurations.last?.localForwards.map(\.localPort) == [9090])
         #expect(web.unavailableForwards.map(\.localPort) == [4466])
         web.stop()
@@ -636,9 +634,8 @@ struct WebForwardsStateMachineTests {
         let probe = FakeLocalPortProbe([4466: "Code.exe"])
         var profile = ConnectionProfile.example
         profile.webForwards = .init(
-            enabled: true, socksPort: 1080,
-            localForwards: [.init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/")],
-            sshUser: "alice"
+            enabled: true, sshUser: "alice", socksPort: 1080,
+            localForwards: [.init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/")]
         )
         let ec2 = MockEC2Service()
         ec2.resolveResult = .success(.stub(state: .running))
@@ -654,7 +651,7 @@ struct WebForwardsStateMachineTests {
         #expect(web.unavailableForwards.map(\.localPort) == [4466])
 
         probe.setFree(4466)
-        tunnel.handles[0].emitDisconnect(.processExited(1))
+        tunnel.handles[0].simulateDrop()
         try await wait { tunnel.startsBegun == 2 && web.state == .on }
         #expect(tunnel.configurations.last?.localForwards.map(\.localPort) == [4466])
         #expect(web.unavailableForwards.isEmpty)

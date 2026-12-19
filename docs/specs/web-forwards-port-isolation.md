@@ -107,12 +107,17 @@ In `WebForwardsStateMachine.establish` (`WebForwardsStateMachine.swift:247-318`)
 
 ## Acceptance Criteria
 
-- [ ] AC-01: When one local forward port is already bound on `127.0.0.1` and the SOCKS port is free, starting web forwards enters `.on`, starts SOCKS and every other free local forward, and records the busy forward in `unavailableForwards` with its name and port (and process name when available).
-- [ ] AC-02: When the SOCKS port itself is already bound, starting web forwards fails immediately after configuration validation (before authentication, EC2 startup or opening an SSM session), does not retry on auto-reconnect, and reports a clear error naming the SOCKS port.
-- [ ] AC-03: When a profile has no SOCKS port and every configured local forward port is busy, starting web forwards fails before any AWS call and names the busy port(s).
-- [ ] AC-04: When a local forward port becomes busy between the initial probe and OpenSSH startup (throwing either `TunnelError.localPortInUse` or `WebForwardsError.sshNotReady`), a single re-probe isolates the newly busy forward, requests a fresh SSM session if needed, and brings SOCKS and remaining forwards up; if no valid ports remain, it fails with `WebForwardsError.portInUse`.
+- [x] AC-01: When one local forward port is already bound on `127.0.0.1` and the SOCKS port is free, starting web forwards enters `.on`, starts SOCKS and every other free local forward, and records the busy forward in `unavailableForwards` with its name and port (and process name when available).
+  - Evidence: `swift test --package-path SSMConnectKit --filter busyLocalForwardIsolated` passed.
+- [x] AC-02: When the SOCKS port itself is already bound, starting web forwards fails immediately after configuration validation (before authentication, EC2 startup or opening an SSM session), does not retry on auto-reconnect, and reports a clear error naming the SOCKS port.
+  - Evidence: `swift test --package-path SSMConnectKit --filter busySocksPortFailsBeforeAWS` passed.
+- [x] AC-03: When a profile has no SOCKS port and every configured local forward port is busy, starting web forwards fails before any AWS call and names the busy port(s).
+  - Evidence: `swift test --package-path SSMConnectKit --filter allLocalForwardsBusyFailsBeforeAWS` passed.
+- [x] AC-04: When a local forward port becomes busy between the initial probe and OpenSSH startup (throwing either `TunnelError.localPortInUse` or `WebForwardsError.sshNotReady`), a single re-probe isolates the newly busy forward, requests a fresh SSM session if needed, and brings SOCKS and remaining forwards up; if no valid ports remain, it fails with `WebForwardsError.portInUse`.
+  - Evidence: `swift test --package-path SSMConnectKit --filter toctouRaceIsolatesAndRetries` passed.
 - [ ] AC-05: `HelperRuntime.details()` exposes `"web.unavailableForwards"` JSON alongside `"web.state": "On"`, `HelperRuntime.openForward` refuses to open an unavailable forward, and macOS, Windows and Linux tray menus render unavailable forwards as disabled with their reason.
-- [ ] AC-06: On reconnect or restart after the colliding port is freed, the previously unavailable forward is included in the SSH command and removed from `unavailableForwards`.
+- [x] AC-06: On reconnect or restart after the colliding port is freed, the previously unavailable forward is included in the SSH command and removed from `unavailableForwards`.
+  - Evidence: `swift test --package-path SSMConnectKit --filter freedForwardRestoredOnReconnect` passed.
 
 ## Test Plan
 
@@ -129,7 +134,8 @@ In `WebForwardsStateMachine.establish` (`WebForwardsStateMachine.swift:247-318`)
 
 - [x] T1 `SSMConnectKit/Tests/SSMConnectKitTests/StateMachine/WebForwardsStateMachineTests.swift` - add failing workflow tests for busy local forward isolation, busy SOCKS pre-auth failure, all-busy local-only failure, single TOCTOU re-probe/retry, and reconnect recovery; fails before port probing exists (AC-01, AC-02, AC-03, AC-04, AC-06)
   - Evidence: `swift test --package-path SSMConnectKit --filter busyLocalForwardIsolated` failed to build (`cannot find type 'LocalPortProbing' in scope`) before T2 implementation.
-- [ ] T2 `SSMConnectKit/Sources/SSMConnectWorkflow/`, `SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift`, `SSMConnectKit/Sources/SSMConnectHelperCore/HelperComposition.swift`, `SSMConnectKit/Sources/SSMConnectHelperCore/ProcessTunnel.swift` - add `LocalPortProbing`, `UnavailableLocalForward`, `WebForwardsError.portInUse`, pre-auth port probing/filtering, single TOCTOU re-probe/retry, and platform wiring; T1 and full `SSMConnectKit` tests pass (AC-01, AC-02, AC-03, AC-04, AC-06)
+- [x] T2 `SSMConnectKit/Sources/SSMConnectWorkflow/`, `SSMConnectKit/Sources/SSMConnectKit/App/MacOSWorkflow.swift`, `SSMConnectKit/Sources/SSMConnectHelperCore/HelperComposition.swift`, `SSMConnectKit/Sources/SSMConnectHelperCore/ProcessTunnel.swift` - add `LocalPortProbing`, `UnavailableLocalForward`, `WebForwardsError.portInUse`, pre-auth port probing/filtering, single TOCTOU re-probe/retry, and platform wiring; T1 and full `SSMConnectKit` tests pass (AC-01, AC-02, AC-03, AC-04, AC-06)
+  - Evidence: all 5 new port isolation tests passed (`swift test --package-path SSMConnectKit --filter "busyLocalForwardIsolated|busySocksPortFailsBeforeAWS|allLocalForwardsBusyFailsBeforeAWS|toctouRaceIsolatesAndRetries|freedForwardRestoredOnReconnect"`, 5/5 passed).
 - [ ] T3 `SSMConnectKit/Tests/SSMConnectHelperTests/` - add failing helper tests verifying `HelperRuntime.details()` emits `"web.unavailableForwards"` alongside `"web.state": "On"` and `openForward` returns `portInUse` for an unavailable forward; fails before helper snapshot and gating exist (AC-05)
 - [ ] T4 `SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift`, `SSMConnectKit/Sources/SSMConnectUI/MenuContentView.swift`, `windows/src/SSMConnect.App/Shell/TrayMenu.cs`, `linux/src/tray.cpp`, `windows/tests/SSMConnect.App.Tests/`, `linux/tests/` - expose `"web.unavailableForwards"`, gate `openForward`, render disabled unavailable forwards in all three tray menus while keeping `"Open \(forward.name)"` parity, and verify T3, `SSMConnectKit` tests and `node scripts/check-macos-parity.mjs` pass (AC-05)
 

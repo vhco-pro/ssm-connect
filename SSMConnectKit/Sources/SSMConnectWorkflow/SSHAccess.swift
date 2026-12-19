@@ -3,6 +3,7 @@ import SSMConnectDomain
 
 package enum WebForwardsError: LocalizedError {
     case invalidConfiguration(String)
+    case portInUse(String)
     case keyGenerationFailed
     case keyPushFailed
     case sshNotReady
@@ -10,6 +11,7 @@ package enum WebForwardsError: LocalizedError {
     package var errorDescription: String? {
         switch self {
         case let .invalidConfiguration(message): return message
+        case let .portInUse(message): return message
         case .keyGenerationFailed: return "Could not generate the temporary SSH key."
         case .keyPushFailed:
             return "Could not authorize the SSH key. Check ec2-instance-connect:SendSSHPublicKey permission and the SSH OS user."
