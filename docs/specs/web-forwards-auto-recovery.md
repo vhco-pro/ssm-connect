@@ -1,7 +1,8 @@
 ---
-status: planned
-status_description: "Accepted on 2026-12-19 (Q1: A, R-5 clean); ready for task breakdown."
+status: in-progress
+status_description: "Claimed on feat/web-forwards-auto-recovery on 2026-12-19; implementing T1 to T4."
 issue: https://github.com/vhco-pro/ssm-connect/issues/59
+branch: feat/web-forwards-auto-recovery
 goal: "Web forwards remember each profile's desired on/off state across relaunches, keep retrying transient startup and runtime failures with bounded backoff, and resume automatically after sign-in."
 covers:
   - SSMConnectKit/Sources/SSMConnectDomain/
