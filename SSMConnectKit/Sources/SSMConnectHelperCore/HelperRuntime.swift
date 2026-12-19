@@ -428,6 +428,7 @@ package struct HelperServices {
             "web.recoveryMessage": web.recoveryMessage ?? "",
             "web.error": web.errorMessage ?? "",
             "web.forwards": json(forwards),
+            "web.unavailableForwards": json(web.unavailableForwards),
         ]
     }
 
@@ -482,6 +483,9 @@ package struct HelperServices {
     /// Open <forward>: the forward's page on its local port, while web forwards are on.
     private func openForward(_ arguments: [String: String]) throws -> [String: String] {
         guard web.state == .on else { throw HelperError(code: "webForwardsOff", message: "Turn on web forwards first.") }
+        if let unavailable = web.unavailableForwards.first(where: { $0.name == arguments["name"] }) {
+            throw HelperError(code: "portInUse", message: unavailable.reason)
+        }
         guard let forward = web.profile.webForwards?.localForwards.first(where: { $0.name == arguments["name"] }),
               let path = forward.openPath, !path.isEmpty,
               let url = URL(string: "http://127.0.0.1:\(forward.localPort)\(path)") else {

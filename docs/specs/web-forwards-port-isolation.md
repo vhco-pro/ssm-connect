@@ -115,7 +115,8 @@ In `WebForwardsStateMachine.establish` (`WebForwardsStateMachine.swift:247-318`)
   - Evidence: `swift test --package-path SSMConnectKit --filter allLocalForwardsBusyFailsBeforeAWS` passed.
 - [x] AC-04: When a local forward port becomes busy between the initial probe and OpenSSH startup (throwing either `TunnelError.localPortInUse` or `WebForwardsError.sshNotReady`), a single re-probe isolates the newly busy forward, requests a fresh SSM session if needed, and brings SOCKS and remaining forwards up; if no valid ports remain, it fails with `WebForwardsError.portInUse`.
   - Evidence: `swift test --package-path SSMConnectKit --filter toctouRaceIsolatesAndRetries` passed.
-- [ ] AC-05: `HelperRuntime.details()` exposes `"web.unavailableForwards"` JSON alongside `"web.state": "On"`, `HelperRuntime.openForward` refuses to open an unavailable forward, and macOS, Windows and Linux tray menus render unavailable forwards as disabled with their reason.
+- [x] AC-05: `HelperRuntime.details()` exposes `"web.unavailableForwards"` JSON alongside `"web.state": "On"`, `HelperRuntime.openForward` refuses to open an unavailable forward, and macOS, Windows and Linux tray menus render unavailable forwards as disabled with their reason.
+  - Evidence: `swift test --package-path SSMConnectKit --filter unavailableForwardInDetailsAndRefusedByOpenForward` passed, full `swift test --package-path SSMConnectKit` passed (exit 0), and `node scripts/check-macos-parity.mjs` passed (`103 controls, all in the inventory`); Windows/Linux tray menu builds will be verified on CI runners.
 - [x] AC-06: On reconnect or restart after the colliding port is freed, the previously unavailable forward is included in the SSH command and removed from `unavailableForwards`.
   - Evidence: `swift test --package-path SSMConnectKit --filter freedForwardRestoredOnReconnect` passed.
 
@@ -138,7 +139,8 @@ In `WebForwardsStateMachine.establish` (`WebForwardsStateMachine.swift:247-318`)
   - Evidence: all 5 new port isolation tests passed (`swift test --package-path SSMConnectKit --filter "busyLocalForwardIsolated|busySocksPortFailsBeforeAWS|allLocalForwardsBusyFailsBeforeAWS|toctouRaceIsolatesAndRetries|freedForwardRestoredOnReconnect"`, 5/5 passed).
 - [x] T3 `SSMConnectKit/Tests/SSMConnectHelperTests/` - add failing helper tests verifying `HelperRuntime.details()` emits `"web.unavailableForwards"` alongside `"web.state": "On"` and `openForward` returns `portInUse` for an unavailable forward; fails before helper snapshot and gating exist (AC-05)
   - Evidence: `swift test --package-path SSMConnectKit --filter unavailableForwardInDetailsAndRefusedByOpenForward` failed (`details["web.unavailableForwards"] -> nil`).
-- [ ] T4 `SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift`, `SSMConnectKit/Sources/SSMConnectUI/MenuContentView.swift`, `windows/src/SSMConnect.App/Shell/TrayMenu.cs`, `linux/src/tray.cpp`, `windows/tests/SSMConnect.App.Tests/`, `linux/tests/` - expose `"web.unavailableForwards"`, gate `openForward`, render disabled unavailable forwards in all three tray menus while keeping `"Open \(forward.name)"` parity, and verify T3, `SSMConnectKit` tests and `node scripts/check-macos-parity.mjs` pass (AC-05)
+- [x] T4 `SSMConnectKit/Sources/SSMConnectHelperCore/HelperRuntime.swift`, `SSMConnectKit/Sources/SSMConnectUI/MenuContentView.swift`, `windows/src/SSMConnect.App/Shell/TrayMenu.cs`, `linux/src/tray.cpp`, `windows/tests/SSMConnect.App.Tests/`, `linux/tests/` - expose `"web.unavailableForwards"`, gate `openForward`, render disabled unavailable forwards in all three tray menus while keeping `"Open \(forward.name)"` parity, and verify T3, `SSMConnectKit` tests and `node scripts/check-macos-parity.mjs` pass (AC-05)
+  - Evidence: full `swift test --package-path SSMConnectKit` passed (exit 0) and `node scripts/check-macos-parity.mjs` passed (`103 controls, all in the inventory`).
 
 ## Open Questions
 

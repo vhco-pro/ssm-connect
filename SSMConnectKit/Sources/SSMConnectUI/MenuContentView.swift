@@ -177,13 +177,19 @@ public struct MenuContentView: View {
                     else { webForwards.connect() }
                 }
                 ForEach(webForwards.profile.webForwards?.localForwards ?? []) { forward in
+                    let unavailable = webForwards.unavailableForwards.first {
+                        $0.name == forward.name && $0.localPort == forward.localPort
+                    }
                     if let path = forward.openPath, !path.isEmpty {
                         Button("Open \(forward.name)") {
                             if let url = URL(string: "http://127.0.0.1:\(forward.localPort)\(path)") {
                                 NSWorkspace.shared.open(url)
                             }
                         }
-                        .disabled(webForwards.state != .on)
+                        .disabled(webForwards.state != .on || unavailable != nil)
+                    }
+                    if let unavailable {
+                        Text(unavailable.reason).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if webForwards.profile.webForwards?.socksPort != nil {

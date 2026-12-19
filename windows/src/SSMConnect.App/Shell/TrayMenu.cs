@@ -54,13 +54,33 @@ public static class TrayMenu
             forwardItems.Clear();
             var forwards = controller.Details.TryGetValue("web.forwards", out var json) && !string.IsNullOrEmpty(json)
                 ? JsonNode.Parse(json) as JsonArray ?? [] : [];
+            var unavailableByKey = new Dictionary<string, string>();
+            if (controller.Details.TryGetValue("web.unavailableForwards", out var unavailableJson) && !string.IsNullOrEmpty(unavailableJson))
+            {
+                var unavailable = JsonNode.Parse(unavailableJson) as JsonArray ?? [];
+                foreach (var entry in unavailable.OfType<JsonObject>())
+                {
+                    var key = $"{(string?)entry["name"] ?? ""}:{(entry["localPort"]?.ToString() ?? "")}";
+                    unavailableByKey[key] = (string?)entry["reason"] ?? "Port in use";
+                }
+            }
             var index = menu.Items.IndexOf(forwardAnchor);
             var id = (string)forwardAnchor.Tag;
             foreach (var forward in forwards.OfType<JsonObject>())
             {
+                var name = (string?)forward["name"] ?? "";
+                var port = (string?)forward["localPort"] ?? "";
+                var key = $"{name}:{port}";
+                if (unavailableByKey.TryGetValue(key, out var reason))
+                {
+                    var disabledItem = new MenuItem { Header = reason, Tag = id, IsEnabled = false };
+                    AutomationProperties.SetAutomationId(disabledItem, id + ".unavailable");
+                    menu.Items.Insert(++index, disabledItem);
+                    forwardItems.Add(disabledItem);
+                    continue;
+                }
                 var context = new Dictionary<string, string> { ["item.openPath"] = (string?)forward["openPath"] ?? "" };
                 if (!controller.IsOffered(id, context)) continue;
-                var name = (string?)forward["name"] ?? "";
                 var item = new MenuItem { Header = "Open " + name, Tag = id, IsEnabled = controller.IsEnabled(id, context) };
                 AutomationProperties.SetAutomationId(item, id);
                 item.Click += async (_, _) => await controller.TriggerAsync(id, new Dictionary<string, string> { ["name"] = name }, context);
