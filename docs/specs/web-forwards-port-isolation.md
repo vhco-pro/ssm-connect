@@ -139,6 +139,8 @@ None. (Q1 settled 2026-12-19: Option A - recheck unavailable local forwards only
 | 2026-12-18 | R-1 | spec | `7329e5c` | unknown | procedural | 3 blocking, 4 should-fix; model identity not attested |
 | 2026-12-18 | R-2 | spec | `72f7aa4` | unknown | procedural | 0 blocking, 2 should-fix; model identity not attested |
 | 2026-12-19 | R-3 | spec | `23595ff` | unknown | procedural | 1 blocking (malformed acceptance row), 1 nit; model identity not attested |
+| 2026-12-19 | R-4 | spec | `e80aecf` | unknown | procedural | NO FINDINGS; model identity not attested |
+| 2026-12-19 | R-4 | spec | `e80aecf` | n/a | n/a | accepted by owner |
 
 ### R-1
 
@@ -222,6 +224,10 @@ SEVERITY: nit
 WHERE: Frontmatter (status_description, line 3)
 EVIDENCE: Frontmatter line 3 says `status_description: "Reviewed draft for #60 (R-2 clean, 0 blocking; 2 should-fix applied); ready for owner acceptance and Q1."`, contradicting Owner summary (lines 39, 41) and Open Questions (line 133), which state Q1 was decided (Option A) on 2026-12-19, and contradicting `vh-adlc next` (`spec review`, because the normative baseline changed after R-2). This traces to commit `23595ff`.
 PROPOSAL: Update `status_description` so it reflects that Q1 is settled and the draft awaits a fresh spec review and owner acceptance.
+
+### R-4
+
+NO FINDINGS
 
 ## Sources
 

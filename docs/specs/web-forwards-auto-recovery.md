@@ -143,6 +143,8 @@ None. (Q1 settled 2026-12-19: Option A - never start a stopped EC2 workstation o
 | 2026-12-18 | R-2 | spec | `d68f020` | unknown | procedural | 1 blocking, 2 should-fix, 1 nit; model identity not attested |
 | 2026-12-18 | R-3 | spec | `7add2a2` | unknown | procedural | NO FINDINGS; model identity not attested |
 | 2026-12-19 | R-4 | spec | `23595ff` | unknown | procedural | 1 blocking (malformed acceptance row), 1 nit; model identity not attested |
+| 2026-12-19 | R-5 | spec | `e80aecf` | unknown | procedural | NO FINDINGS; model identity not attested |
+| 2026-12-19 | R-5 | spec | `e80aecf` | n/a | n/a | accepted by owner |
 
 ### R-1
 
@@ -244,6 +246,10 @@ SEVERITY: nit
 WHERE: Frontmatter (status_description), Context (Owner summary)
 EVIDENCE: Traces to the `7add2a2` to `23595ff` revision. Frontmatter `status_description` (`docs/specs/web-forwards-auto-recovery.md:3`) still reads `"Reviewed draft for #59 (R-3 clean, NO FINDINGS); ready for owner acceptance and Q1."` even though Q1 was settled and folded into the document on line 136 (`None. (Q1 settled 2026-12-19: Option A...)`). Owner summary (`docs/specs/web-forwards-auto-recovery.md:35`) also reports only the pre-fold `R-3` review at `7add2a2`.
 PROPOSAL: Update `status_description` and the Owner summary validation sentence to reflect that Q1: A is folded and state the current review status.
+
+### R-5
+
+NO FINDINGS
 
 ## Sources
 
