@@ -14,6 +14,7 @@ package struct HelperServices {
     package var instanceConnect: InstanceConnectProviding
     package var tunnel: TunnelProvider
     package var sshTunnel: SSHTunnelProviding
+    package var portProbe: LocalPortProbing
     package var keyGenerator: SSHKeyGenerating
     package var dcv: DCVLaunching
     package var readiness: WorkstationReadinessProbing
@@ -58,7 +59,8 @@ package struct HelperServices {
 
     package init(platform: WorkflowPlatform, auth: AuthProviding, ec2: EC2Providing, ssm: SSMProviding,
                  secrets: SecretsProviding, instanceConnect: InstanceConnectProviding, tunnel: TunnelProvider,
-                 sshTunnel: SSHTunnelProviding, keyGenerator: SSHKeyGenerating, dcv: DCVLaunching,
+                 sshTunnel: SSHTunnelProviding, portProbe: LocalPortProbing = AlwaysAvailableLocalPortProbe(),
+                 keyGenerator: SSHKeyGenerating, dcv: DCVLaunching,
                  readiness: WorkstationReadinessProbing, tunnelListener: TunnelListenerProbing,
                  instanceIds: InstanceIdPersisting, keyValues: any KeyValueStoring, profileFiles: ProfileFileAccessing,
                  pasteboard: Pasteboard, notifier: Notifying,
@@ -73,6 +75,7 @@ package struct HelperServices {
         self.instanceConnect = instanceConnect
         self.tunnel = tunnel
         self.sshTunnel = sshTunnel
+        self.portProbe = portProbe
         self.keyGenerator = keyGenerator
         self.dcv = dcv
         self.readiness = readiness
@@ -131,7 +134,8 @@ package struct HelperServices {
             profile: profile, settings: profiles.settings, reconnectNotificationDelay: reconnectNotificationDelay)
         web = WebForwardsStateMachine(platform: services.platform, profile: profile, settings: profiles.settings, log: log,
             auth: authorization, ec2: services.ec2, ssm: services.ssm, instanceConnect: services.instanceConnect,
-            keyGenerator: services.keyGenerator, tunnel: services.sshTunnel, writePAC: services.writePAC)
+            keyGenerator: services.keyGenerator, tunnel: services.sshTunnel, portProbe: services.portProbe,
+            writePAC: services.writePAC)
         let editorServices = services.editor
         let requests = services.requests
         editor = RemoteDevelopmentStateMachine(platform: services.platform, profile: profile, root: editorServices.root,
@@ -424,6 +428,7 @@ package struct HelperServices {
             "web.recoveryMessage": web.recoveryMessage ?? "",
             "web.error": web.errorMessage ?? "",
             "web.forwards": json(forwards),
+            "web.unavailableForwards": json(web.unavailableForwards),
         ]
     }
 
@@ -478,6 +483,9 @@ package struct HelperServices {
     /// Open <forward>: the forward's page on its local port, while web forwards are on.
     private func openForward(_ arguments: [String: String]) throws -> [String: String] {
         guard web.state == .on else { throw HelperError(code: "webForwardsOff", message: "Turn on web forwards first.") }
+        if let unavailable = web.unavailableForwards.first(where: { $0.name == arguments["name"] }) {
+            throw HelperError(code: "portInUse", message: unavailable.reason)
+        }
         guard let forward = web.profile.webForwards?.localForwards.first(where: { $0.name == arguments["name"] }),
               let path = forward.openPath, !path.isEmpty,
               let url = URL(string: "http://127.0.0.1:\(forward.localPort)\(path)") else {

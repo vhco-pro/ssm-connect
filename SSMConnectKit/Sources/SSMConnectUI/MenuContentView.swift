@@ -176,14 +176,18 @@ public struct MenuContentView: View {
                     if webForwards.state == .on || webForwards.state == .starting { webForwards.stop() }
                     else { webForwards.connect() }
                 }
-                ForEach(webForwards.profile.webForwards?.localForwards ?? []) { forward in
+                ForEach(Self.localForwardRows(for: webForwards)) { row in
+                    let forward = row.forward
                     if let path = forward.openPath, !path.isEmpty {
                         Button("Open \(forward.name)") {
                             if let url = URL(string: "http://127.0.0.1:\(forward.localPort)\(path)") {
                                 NSWorkspace.shared.open(url)
                             }
                         }
-                        .disabled(webForwards.state != .on)
+                        .disabled(!row.isOpenEnabled)
+                    }
+                    if let reason = row.unavailableReason {
+                        Text(reason).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if webForwards.profile.webForwards?.socksPort != nil {
@@ -340,6 +344,27 @@ public struct MenuContentView: View {
         alert.addButton(withTitle: "Stop Workstation")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    package struct LocalForwardMenuRow: Equatable, Identifiable {
+        package var id: Int { forward.id }
+        package let forward: WebForwardsConfiguration.LocalForward
+        package let isOpenEnabled: Bool
+        package let unavailableReason: String?
+    }
+
+    @MainActor
+    package static func localForwardRows(for webForwards: WebForwardsStateMachine) -> [LocalForwardMenuRow] {
+        (webForwards.profile.webForwards?.localForwards ?? []).map { forward in
+            let unavailable = webForwards.unavailableForwards.first {
+                $0.name == forward.name && $0.localPort == forward.localPort
+            }
+            return LocalForwardMenuRow(
+                forward: forward,
+                isOpenEnabled: webForwards.state == .on && unavailable == nil,
+                unavailableReason: unavailable?.reason
+            )
+        }
     }
 }
 

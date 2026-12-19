@@ -14,6 +14,7 @@ public final class WebForwardsStateMachine {
     package private(set) var browserErrorMessage: String?
     package private(set) var isOpeningBrowser = false
     package private(set) var recoveryMessage: String?
+    package private(set) var unavailableForwards: [UnavailableLocalForward] = []
     private var settings: AppSettings
     private let auth: AuthProviding
     private let ec2: EC2Providing
@@ -21,6 +22,7 @@ public final class WebForwardsStateMachine {
     private let instanceConnect: InstanceConnectProviding
     private let keyGenerator: SSHKeyGenerating
     private let tunnel: SSHTunnelProviding
+    private let portProbe: LocalPortProbing
     private let resolveUser: @Sendable (AWSCredentials, String) async throws -> String
     private let writePAC: @Sendable (WebForwardsConfiguration, UUID) throws -> URL
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -39,6 +41,7 @@ public final class WebForwardsStateMachine {
     package init(platform: WorkflowPlatform, profile: ConnectionProfile, settings: AppSettings = .default, log: ConnectionLog,
          auth: AuthProviding, ec2: EC2Providing, ssm: SSMProviding, instanceConnect: InstanceConnectProviding,
          keyGenerator: SSHKeyGenerating, tunnel: SSHTunnelProviding,
+         portProbe: LocalPortProbing = AlwaysAvailableLocalPortProbe(),
          writePAC: @escaping @Sendable (WebForwardsConfiguration, UUID) throws -> URL,
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          reconnectBackoff: Duration = .seconds(5), maxReconnectAttempts: Int = 3,
@@ -54,6 +57,7 @@ public final class WebForwardsStateMachine {
         self.instanceConnect = instanceConnect
         self.keyGenerator = keyGenerator
         self.tunnel = tunnel
+        self.portProbe = portProbe
         self.resolveUser = platform.resolveUsername
         self.writePAC = writePAC
         self.sleep = sleep
@@ -150,6 +154,7 @@ public final class WebForwardsStateMachine {
         state = .off
         errorMessage = nil
         recoveryMessage = nil
+        unavailableForwards = []
     }
 
     package func awaitStopped() async { await task?.value }
@@ -226,8 +231,13 @@ public final class WebForwardsStateMachine {
                     recoveryMessage = "Waiting for the workstation and SSM (up to 30 minutes). Turn Off Web Forwards cancels; stopped instances are not started."
                     continue
                 }
+                let isPortInUse: Bool = {
+                    if case .portInUse = error as? WebForwardsError { return true }
+                    return false
+                }()
                 let terminal = error is EC2Error || error is RemoteSSHError || error is AuthError
                     || error is InstallationChange || error is CapabilityError
+                    || isPortInUse
                     || platform.isRejectedAuthorization(error)
                     || platform.isPermissionDenied(error)
                     || (auth as? AuthorizationSession)?.status == .signInRequired
@@ -253,6 +263,11 @@ public final class WebForwardsStateMachine {
         }
         if let error = ProfileEditorValidation.webForwardsError(configuration) {
             throw WebForwardsError.invalidConfiguration(error)
+        }
+        let initialSelection = try selectAvailableForwards(configuration)
+        unavailableForwards = initialSelection.unavailable
+        for item in initialSelection.unavailable {
+            log.log(.tunnel, "Skipping busy local forward: \(item.reason)")
         }
         let profile = self.profile
         let credentials = try await withStageTimeout("Web forwards sign-in", timeouts.authenticate) { [auth] in
@@ -312,9 +327,61 @@ public final class WebForwardsStateMachine {
             }
         }
         try Task.checkCancellation()
-        handle = try await tunnel.start(session: session, region: profile.resourceRegion, instanceId: instanceId,
-            user: user, keyPath: key.privateKeyPath, configuration: configuration)
+        do {
+            handle = try await tunnel.start(session: session, region: profile.resourceRegion, instanceId: instanceId,
+                user: user, keyPath: key.privateKeyPath, configuration: initialSelection.configuration)
+        } catch {
+            guard isLocalPortBindFailure(error) else { throw error }
+            let recheck = try selectAvailableForwards(initialSelection.configuration)
+            guard !recheck.unavailable.isEmpty else { throw error }
+            unavailableForwards = initialSelection.unavailable + recheck.unavailable
+            for item in recheck.unavailable {
+                log.log(.tunnel, "Skipping newly busy local forward after bind race: \(item.reason)")
+            }
+            let retrySession: SSMSessionResponse
+            if case .sshNotReady = error as? WebForwardsError {
+                retrySession = try await auth.authorized(profile: profile, credentials: credentials) { credentials in
+                    try await withStageTimeout("Opening SSH session", .seconds(20)) { [ssm] in
+                        try await ssm.startSSHSession(instanceId: instanceId, region: profile.resourceRegion, credentials: credentials)
+                    }
+                }
+            } else {
+                retrySession = session
+            }
+            handle = try await tunnel.start(session: retrySession, region: profile.resourceRegion, instanceId: instanceId,
+                user: user, keyPath: key.privateKeyPath, configuration: recheck.configuration)
+        }
         boundTarget = (instanceId, user)
+    }
+
+    private func selectAvailableForwards(_ configuration: WebForwardsConfiguration) throws -> (configuration: WebForwardsConfiguration, unavailable: [UnavailableLocalForward]) {
+        if let socksPort = configuration.socksPort,
+           case let .inUse(ownerProcess) = portProbe.probe(port: socksPort) {
+            throw WebForwardsError.portInUse(UnavailableLocalForward.make(name: "SOCKS proxy", localPort: socksPort, ownerProcess: ownerProcess).reason)
+        }
+        var available: [WebForwardsConfiguration.LocalForward] = []
+        var unavailable: [UnavailableLocalForward] = []
+        for forward in configuration.localForwards {
+            switch portProbe.probe(port: forward.localPort) {
+            case .available:
+                available.append(forward)
+            case let .inUse(ownerProcess):
+                unavailable.append(UnavailableLocalForward.make(name: forward.name, localPort: forward.localPort, ownerProcess: ownerProcess))
+            }
+        }
+        if configuration.socksPort == nil && available.isEmpty {
+            let summary = unavailable.map(\.reason).joined(separator: "; ")
+            throw WebForwardsError.portInUse(summary.isEmpty ? "All configured local forward ports are already in use." : summary)
+        }
+        var filtered = configuration
+        filtered.localForwards = available
+        return (filtered, unavailable)
+    }
+
+    private func isLocalPortBindFailure(_ error: Error) -> Bool {
+        if case .sshNotReady = error as? WebForwardsError { return true }
+        if case .localPortInUse = error as? TunnelError { return true }
+        return false
     }
 
     private func cleanup() async {

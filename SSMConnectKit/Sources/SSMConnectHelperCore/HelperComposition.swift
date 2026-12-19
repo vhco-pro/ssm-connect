@@ -114,6 +114,7 @@ package enum HelperComposition {
             tunnel: ProcessTunnelProvider(pluginPath: adapters.pluginPath, verify: { try check.plugin(at: $0) }),
             sshTunnel: ProcessSSHTunnel(sshPath: sshPath, pluginPath: adapters.pluginPath, style: adapters.sshStyle,
                                         verify: { try check.plugin(at: $0) }),
+            portProbe: HelperLocalPortProbe(),
             keyGenerator: NativeSSHKeyGenerator(),
             dcv: ShellDCVLauncher(requests: requests, directory: local.appendingPathComponent("DCV", isDirectory: true),
                                   viewerInstalled: { dcvViewerPath() != nil }, writePrivate: writePrivate),

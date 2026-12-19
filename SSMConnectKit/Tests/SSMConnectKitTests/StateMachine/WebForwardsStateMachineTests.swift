@@ -54,6 +54,9 @@ final class FakeSSHTunnel: SSHTunnelProviding, @unchecked Sendable {
     func unavailableCapabilities() -> [Capability] { unavailable }
     private(set) var handles: [MockTunnelHandle] = []
     private(set) var keyPaths: [String] = []
+    private(set) var configurations: [WebForwardsConfiguration] = []
+    var startErrors: [Error] = []
+    var onStartError: (@Sendable () -> Void)?
     /// Starts entered, counted before the start delay, so a test can wait for one in progress.
     private(set) var startsBegun = 0
     /// Holds each start this long before returning its handle, so a test can act while starting.
@@ -62,7 +65,13 @@ final class FakeSSHTunnel: SSHTunnelProviding, @unchecked Sendable {
     func start(session: SSMSessionResponse, region: String, instanceId: String, user: String,
                keyPath: String, configuration: WebForwardsConfiguration) async throws -> TunnelHandle {
         startsBegun += 1
+        configurations.append(configuration)
         if let startDelay { try? await Task.sleep(for: startDelay) }
+        if !startErrors.isEmpty {
+            let error = startErrors.removeFirst()
+            onStartError?()
+            throw error
+        }
         recorder.append("ssh")
         let handle = MockTunnelHandle()
         handles.append(handle)
@@ -477,5 +486,315 @@ struct WebForwardsStateMachineTests {
         let handle = try #require(tunnel.handles.first)
         #expect(handle.terminateCount == 1)
         #expect(!handle.isActive)
+    }
+
+    // MARK: Port isolation (#60)
+
+    final class FakeLocalPortProbe: LocalPortProbing, @unchecked Sendable {
+        private let lock = NSLock()
+        private var busyPorts: [Int: String?] = [:]
+        init(_ busy: [Int: String?] = [:]) { self.busyPorts = busy }
+        func setBusy(_ port: Int, owner: String?) { lock.withLock { busyPorts[port] = owner } }
+        func setFree(_ port: Int) { _ = lock.withLock { busyPorts.removeValue(forKey: port) } }
+        func probe(port: Int) -> PortProbeResult {
+            lock.withLock {
+                if let owner = busyPorts[port] { return .inUse(ownerProcess: owner) }
+                return .available
+            }
+        }
+    }
+
+    @Test("AC-01: busy local forward is isolated while SOCKS and free forwards start")
+    func busyLocalForwardIsolated() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        let probe = FakeLocalPortProbe([4466: "Code.exe"])
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(
+            enabled: true, sshUser: "alice", socksPort: 1080,
+            localForwards: [
+                .init(name: "Dashboard (Local)", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/"),
+                .init(name: "Metrics", localPort: 9090, remoteHost: "127.0.0.1", remotePort: 9090, openPath: "/"),
+            ]
+        )
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            portProbe: probe,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web.connect()
+        try await wait { web.state == .on }
+        let config = try #require(tunnel.configurations.first)
+        #expect(config.socksPort == 1080)
+        #expect(config.localForwards.map(\.localPort) == [9090])
+        #expect(web.unavailableForwards.count == 1)
+        #expect(web.unavailableForwards.first?.name == "Dashboard (Local)")
+        #expect(web.unavailableForwards.first?.localPort == 4466)
+        #expect(web.unavailableForwards.first?.ownerProcess == "Code.exe")
+        web.stop()
+        await web.awaitStopped()
+    }
+
+    @Test("AC-02: busy SOCKS port fails before auth or AWS calls and does not retry")
+    func busySocksPortFailsBeforeAWS() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        let probe = FakeLocalPortProbe([1080: "ssh"])
+        let auth = MockAuthProvider()
+        let ec2 = MockEC2Service()
+        let ssm = MockSSMService()
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: auth, ec2: ec2, ssm: ssm,
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            portProbe: probe,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web.connect()
+        try await wait { web.state == .error }
+        #expect(web.errorMessage?.contains("1080") == true)
+        #expect(ec2.resolveCount == 0)
+        #expect(ec2.startCount == 0)
+        #expect(ssm.startSSHSessionCount == 0)
+        #expect(tunnel.startsBegun == 0)
+    }
+
+    @Test("AC-03: local-only profile with all forwards busy fails before AWS calls")
+    func allLocalForwardsBusyFailsBeforeAWS() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        let probe = FakeLocalPortProbe([4466: nil])
+        let auth = MockAuthProvider()
+        let ssm = MockSSMService()
+        let ec2 = MockEC2Service()
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(
+            enabled: true, sshUser: "alice", socksPort: nil,
+            localForwards: [.init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/")]
+        )
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: auth, ec2: ec2, ssm: ssm,
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            portProbe: probe,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web.connect()
+        try await wait { web.state == .error }
+        #expect(web.errorMessage?.contains("4466") == true)
+        #expect(ec2.resolveCount == 0)
+        #expect(ssm.startSSHSessionCount == 0)
+    }
+
+    @Test("AC-04: TOCTOU port race re-probes once and succeeds with remaining forwards")
+    func toctouRaceIsolatesAndRetries() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        let probe = FakeLocalPortProbe()
+        tunnel.startErrors = [WebForwardsError.sshNotReady]
+        tunnel.onStartError = { probe.setBusy(4466, owner: "node") }
+        let ssm = MockSSMService()
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(
+            enabled: true, sshUser: "alice", socksPort: 1080,
+            localForwards: [
+                .init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/"),
+                .init(name: "Metrics", localPort: 9090, remoteHost: "127.0.0.1", remotePort: 9090, openPath: "/"),
+            ]
+        )
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2, ssm: ssm,
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            portProbe: probe,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web.connect()
+        try await wait { web.state == .on }
+        #expect(tunnel.startsBegun == 2)
+        #expect(ssm.startSSHSessionCount == 2)
+        #expect(tunnel.configurations.last?.localForwards.map(\.localPort) == [9090])
+        #expect(web.unavailableForwards.map(\.localPort) == [4466])
+        web.stop()
+        await web.awaitStopped()
+    }
+
+    @Test("AC-06: freed forward is restored on reconnect and removed from unavailableForwards")
+    func freedForwardRestoredOnReconnect() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        let probe = FakeLocalPortProbe([4466: "Code.exe"])
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(
+            enabled: true, sshUser: "alice", socksPort: 1080,
+            localForwards: [.init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/")]
+        )
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            portProbe: probe,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web.connect()
+        try await wait { web.state == .on }
+        #expect(web.unavailableForwards.map(\.localPort) == [4466])
+
+        probe.setFree(4466)
+        tunnel.handles[0].simulateDrop()
+        try await wait { tunnel.startsBegun == 2 && web.state == .on }
+        #expect(tunnel.configurations.last?.localForwards.map(\.localPort) == [4466])
+        #expect(web.unavailableForwards.isEmpty)
+        web.stop()
+        await web.awaitStopped()
+    }
+
+    @Test("AC-01: real loopback TCP listener is detected by MacOSLocalPortProbe and omitted from SSHArguments")
+    func realLoopbackPortIsolatedFromSSHArguments() async throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+        try #require(bound)
+        try #require(listen(fd, 8) == 0)
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+        }
+        let busyPort = Int(UInt16(bigEndian: addr.sin_port))
+        let probe = MacOSLocalPortProbe()
+        if case .available = probe.probe(port: busyPort) {
+            Issue.record("Expected MacOSLocalPortProbe to detect real listener on port \(busyPort)")
+        }
+
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(
+            enabled: true, sshUser: "alice", socksPort: 1088,
+            localForwards: [
+                .init(name: "Busy", localPort: busyPort, remoteHost: "127.0.0.1", remotePort: 8080, openPath: "/"),
+                .init(name: "Free", localPort: 19091, remoteHost: "127.0.0.1", remotePort: 9091, openPath: "/"),
+            ]
+        )
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            portProbe: probe,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web.connect()
+        try await wait { web.state == .on }
+        let filtered = try #require(tunnel.configurations.first)
+        let args = try SSHArguments.webForwards(
+            pluginPath: "/usr/local/bin/session-manager-plugin", region: "eu-west-1",
+            instanceId: "i-12345", user: "alice", keyPath: "/tmp/key", configuration: filtered, style: .posix
+        )
+        #expect(args.contains("127.0.0.1:1088"))
+        #expect(args.contains("127.0.0.1:19091:127.0.0.1:9091"))
+        #expect(!args.contains("127.0.0.1:\(busyPort):127.0.0.1:8080"))
+        #expect(web.unavailableForwards.map(\.localPort) == [busyPort])
+        web.stop()
+        await web.awaitStopped()
+    }
+
+    @Test("AC-02: busy SOCKS port during auto-reconnect is terminal with zero retries and zero auth calls")
+    func busySocksPortTerminalOnAutoReconnect() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        let probe = FakeLocalPortProbe()
+        let sleeps = RecoveryWaitRecorder()
+        let auth = MockAuthProvider()
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(enabled: true, sshUser: "alice", socksPort: 1080)
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: auth, ec2: ec2, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            portProbe: probe,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") },
+            sleep: { await sleeps.record($0) }
+        )
+        web.connect()
+        try await wait { web.state == .on }
+        let authCountAfterInitial = auth.authenticateCallCount + auth.refreshCallCount
+        probe.setBusy(1080, owner: "ssh")
+        tunnel.handles[0].simulateDrop()
+        try await wait { web.state == .error }
+        #expect(web.errorMessage?.contains("1080") == true)
+        #expect(auth.authenticateCallCount + auth.refreshCallCount == authCountAfterInitial)
+        // Exactly 1 sleep before the reconnect attempt, then 0 further retries because portInUse is terminal.
+        #expect(await sleeps.snapshot().count == 1)
+    }
+
+    @Test("AC-04: TunnelError.localPortInUse TOCTOU reuses session and busy SOCKS on recheck fails with portInUse")
+    func toctouLocalPortInUseAndBusySocksRecheck() async throws {
+        let recorder = WebEventRecorder()
+        let tunnel = FakeSSHTunnel(recorder)
+        let probe = FakeLocalPortProbe()
+        tunnel.startErrors = [TunnelError.localPortInUse(port: 4466, pid: nil, processName: "node")]
+        tunnel.onStartError = { probe.setBusy(4466, owner: "node") }
+        let ssm = MockSSMService()
+        var profile = ConnectionProfile.example
+        profile.webForwards = .init(
+            enabled: true, sshUser: "alice", socksPort: 1080,
+            localForwards: [.init(name: "Dashboard", localPort: 4466, remoteHost: "127.0.0.1", remotePort: 4466, openPath: "/")]
+        )
+        let ec2 = MockEC2Service()
+        ec2.resolveResult = .success(.stub(state: .running))
+        let web = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2, ssm: ssm,
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel,
+            portProbe: probe,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web.connect()
+        try await wait { web.state == .on }
+        #expect(tunnel.startsBegun == 2)
+        #expect(ssm.startSSHSessionCount == 1)
+        #expect(web.unavailableForwards.map(\.localPort) == [4466])
+        web.stop()
+        await web.awaitStopped()
+
+        // Now verify re-probe finding SOCKS busy fails with portInUse.
+        let tunnel2 = FakeSSHTunnel(recorder)
+        let probe2 = FakeLocalPortProbe()
+        tunnel2.startErrors = [WebForwardsError.sshNotReady]
+        tunnel2.onStartError = { probe2.setBusy(1080, owner: "proxy") }
+        let web2 = WebForwardsStateMachine(
+            profile: profile, auth: MockAuthProvider(), ec2: ec2, ssm: MockSSMService(),
+            instanceConnect: FakeInstanceConnect(recorder),
+            keyGenerator: FakeSSHKeyGenerator(recorder: recorder), tunnel: tunnel2,
+            portProbe: probe2,
+            writePAC: { _, _ in URL(fileURLWithPath: "/tmp/test.pac") }, sleep: { _ in }
+        )
+        web2.connect()
+        try await wait { web2.state == .error }
+        #expect(web2.errorMessage?.contains("1080") == true)
+        #expect(tunnel2.startsBegun == 1)
     }
 }

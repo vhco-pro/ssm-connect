@@ -120,16 +120,27 @@ extension AuthorizationSession {
     }
 }
 
+struct MacOSLocalPortProbe: LocalPortProbing {
+    private let probe: SystemPortProbe
+    init(_ probe: SystemPortProbe = SystemPortProbe()) { self.probe = probe }
+    func probe(port: Int) -> PortProbeResult {
+        guard let occupant = probe.occupant(of: port) else { return .available }
+        return .inUse(ownerProcess: occupant.processName)
+    }
+}
+
 extension WebForwardsStateMachine {
     public convenience init(profile: ConnectionProfile, settings: AppSettings, log: ConnectionLog,
                             authorization: AuthorizationSession? = nil) {
-        self.init(profile: profile, settings: settings, log: log, auth: authorization ?? ClientAuthProvider.macOS())
+        self.init(profile: profile, settings: settings, log: log, auth: authorization ?? ClientAuthProvider.macOS(),
+                  portProbe: MacOSLocalPortProbe())
     }
 
     package convenience init(profile: ConnectionProfile, settings: AppSettings = .default, log: ConnectionLog? = nil,
          auth: AuthProviding = ClientAuthProvider.macOS(), ec2: EC2Providing = ClientEC2Service(),
          ssm: SSMProviding = ClientSSMService(), instanceConnect: InstanceConnectProviding = ClientInstanceConnectService(),
          keyGenerator: SSHKeyGenerating = SSHKeyGenerator(), tunnel: SSHTunnelProviding = SSHTunnel(),
+         portProbe: LocalPortProbing = AlwaysAvailableLocalPortProbe(),
          resolveUser: @escaping @Sendable (AWSCredentials, String) async throws -> String = WorkflowPlatform.macOS.resolveUsername,
          writePAC: @escaping @Sendable (WebForwardsConfiguration, UUID) throws -> URL = {
              try WebForwardsPAC.write(configuration: $0, profileID: $1)
@@ -139,7 +150,8 @@ extension WebForwardsStateMachine {
          timeouts: ConnectionTimeouts = .default, recoveryBudget: Duration = .seconds(30 * 60)) {
         self.init(platform: WorkflowPlatform.macOS.with(resolveUsername: resolveUser), profile: profile,
                   settings: settings, log: log ?? .unified(), auth: auth, ec2: ec2, ssm: ssm,
-                  instanceConnect: instanceConnect, keyGenerator: keyGenerator, tunnel: tunnel, writePAC: writePAC,
+                  instanceConnect: instanceConnect, keyGenerator: keyGenerator, tunnel: tunnel,
+                  portProbe: portProbe, writePAC: writePAC,
                   sleep: sleep, reconnectBackoff: reconnectBackoff, maxReconnectAttempts: maxReconnectAttempts,
                   timeouts: timeouts, recoveryBudget: recoveryBudget)
     }

@@ -54,19 +54,38 @@ void Tray::refresh() {
     }
     forwardItems_.clear();
     const QJsonArray forwards = QJsonDocument::fromJson(controller_.details().value("web.forwards").toString().toUtf8()).array();
+    const QJsonArray unavailable = QJsonDocument::fromJson(controller_.details().value("web.unavailableForwards").toString().toUtf8()).array();
+    QHash<QString, QString> unavailableByKey;
+    for (const QJsonValue &entryValue : unavailable) {
+        const QJsonObject entry = entryValue.toObject();
+        const QString key = entry.value("name").toString() + QStringLiteral(":") + QString::number(entry.value("localPort").toInt());
+        unavailableByKey.insert(key, entry.value("reason").toString());
+    }
     QAction *before = nullptr;
     const QList<QAction *> actions = menu_->actions();
     const qsizetype anchor = actions.indexOf(forwardAnchor_);
     if (anchor >= 0 && anchor + 1 < actions.size()) before = actions[anchor + 1];
     for (const QJsonValue &value : forwards) {
         const QJsonObject forward = value.toObject();
-        const QVariantMap context{{"item.openPath", forward.value("openPath").toString()}};
+        const QString name = forward.value("name").toString();
+        const QJsonValue portValue = forward.value("localPort");
+        const QString port = portValue.isString() ? portValue.toString() : QString::number(portValue.toInt());
+        const QString key = name + QStringLiteral(":") + port;
         const QString id = forwardAnchor_->objectName();
+        if (unavailableByKey.contains(key)) {
+            auto *disabledItem = new QAction(unavailableByKey.value(key), menu_.get());
+            disabledItem->setObjectName(id + QStringLiteral(".unavailable"));
+            disabledItem->setEnabled(false);
+            menu_->insertAction(before, disabledItem);
+            forwardItems_ << disabledItem;
+            continue;
+        }
+        const QVariantMap context{{"item.openPath", forward.value("openPath").toString()}};
         if (!controller_.isOffered(id, context)) continue;
-        auto *item = new QAction(QStringLiteral("Open ") + forward.value("name").toString(), menu_.get());
+        auto *item = new QAction(QStringLiteral("Open ") + name, menu_.get());
         item->setObjectName(id);
         item->setEnabled(controller_.isEnabled(id, context));
-        const QVariantMap arguments{{"name", forward.value("name").toString()}};
+        const QVariantMap arguments{{"name", name}};
         connect(item, &QAction::triggered, this, [this, id, arguments, context] { controller_.trigger(id, arguments, context); });
         menu_->insertAction(before, item);
         forwardItems_ << item;

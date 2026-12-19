@@ -100,6 +100,54 @@ class ShellTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void trayShowsUnavailableLocalForwardsAsDisabledWithReason() {
+        ManualClock clock;
+        FakeSpawner spawner;
+        spawner.configure = [](FakeHelper &helper) { helper.onCommand = [](const QString &name) { return respond(name); }; };
+        HelperHost host(spawner, Build, limits(), clock);
+        host.start();
+        QTRY_COMPARE(host.status(), HelperHostStatus::Ready);
+        RecordingPlatform platform;
+        ShellController controller(host, platform);
+        Tray tray(controller, [] {}, [] {}, [] {});
+
+        spawner.started[0]->deliver({
+            {"type", "event"},
+            {"sequence", 1},
+            {"workflow", "details"},
+            {"name", "details"},
+            {"fields", QJsonObject{
+                {"profiles", "1"},
+                {"desktop.state", "disconnected"},
+                {"web.enabled", "true"},
+                {"web.state", "On"},
+                {"web.forwards", R"([{"name":"Dashboard","localPort":"4466","openPath":"/"},{"name":"Raw","localPort":"5000","openPath":""},{"name":"Metrics","localPort":"9090","openPath":"/metrics"}])"},
+                {"web.unavailableForwards", R"([{"name":"Dashboard","localPort":4466,"reason":"Dashboard: port 4466 is already in use by Code.exe","ownerProcess":"Code.exe"},{"name":"Raw","localPort":5000,"reason":"Raw: port 5000 is already in use"}])"},
+            }},
+        });
+
+        QTRY_VERIFY(std::any_of(tray.menu()->actions().begin(), tray.menu()->actions().end(), [](QAction *a) {
+            return a->text() == QStringLiteral("Dashboard: port 4466 is already in use by Code.exe");
+        }));
+        const QList<QAction *> actions = tray.menu()->actions();
+        auto findByText = [&](const QString &text) -> QAction * {
+            for (QAction *action : actions) {
+                if (action->text() == text) return action;
+            }
+            return nullptr;
+        };
+        QAction *busyDashboard = findByText(QStringLiteral("Dashboard: port 4466 is already in use by Code.exe"));
+        QAction *busyRaw = findByText(QStringLiteral("Raw: port 5000 is already in use"));
+        QAction *freeMetrics = findByText(QStringLiteral("Open Metrics"));
+        QVERIFY(busyDashboard != nullptr);
+        QVERIFY(!busyDashboard->isEnabled());
+        QVERIFY(busyRaw != nullptr);
+        QVERIFY(!busyRaw->isEnabled());
+        QVERIFY(findByText(QStringLiteral("Open Dashboard")) == nullptr);
+        QVERIFY(freeMetrics != nullptr);
+        QVERIFY(freeMetrics->isEnabled());
+    }
+
     void trayAndSettingsControlsReachTheHelper() {
         ManualClock clock;
         FakeSpawner spawner;

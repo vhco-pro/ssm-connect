@@ -352,6 +352,33 @@ public sealed class ShellDriveThroughTests
     }
 
     [Fact]
+    public void TheTrayShowsUnavailableLocalForwardsAsDisabledWithReason()
+    {
+        HelperHostTests.FakeHelper? helper = null;
+        var platform = new RecordingPlatform();
+        RunOnSta(async () =>
+        {
+            var spawner = new HelperHostTests.FakeSpawner(() => helper = new HelperHostTests.FakeHelper { OnCommand = Completed });
+            var host = new HelperHost(spawner, "build-1", HelperHostLimits.Default, TimeProvider.System);
+            await host.StartAsync();
+            var controller = new ShellController(host, platform);
+            var menu = TrayMenu.Build(controller, () => { }, () => { }, () => { });
+            helper!.Emit("details", "details", new()
+            {
+                ["profiles"] = "1", ["desktop.state"] = "disconnected", ["web.enabled"] = "true", ["web.state"] = "On",
+                ["web.forwards"] = """[{"name":"Dashboard","localPort":4466,"remoteHost":"127.0.0.1","remotePort":4466,"openPath":"/"},{"name":"Raw","localPort":5000,"remoteHost":"127.0.0.1","remotePort":5000}]""",
+                ["web.unavailableForwards"] = """[{"name":"Dashboard","localPort":4466,"reason":"Dashboard: port 4466 is already in use by Code.exe","ownerProcess":"Code.exe"},{"name":"Raw","localPort":5000,"reason":"Raw: port 5000 is already in use"}]""",
+            });
+            await Eventually(() => menu.Items.OfType<MenuItem>().Any(i => (string?)i.Header == "Dashboard: port 4466 is already in use by Code.exe"));
+            var busyDashboard = menu.Items.OfType<MenuItem>().Single(i => (string?)i.Header == "Dashboard: port 4466 is already in use by Code.exe");
+            var busyRaw = menu.Items.OfType<MenuItem>().Single(i => (string?)i.Header == "Raw: port 5000 is already in use");
+            Assert.False(busyDashboard.IsEnabled);
+            Assert.False(busyRaw.IsEnabled);
+            Assert.DoesNotContain(menu.Items.OfType<MenuItem>(), i => (string?)i.Header == "Open Dashboard");
+        });
+    }
+
+    [Fact]
     public void HelperRequestsReachWindowsThroughTheShell()
     {
         HelperHostTests.FakeHelper? helper = null;
