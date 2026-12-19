@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Draft for #59 with Q1: A settled; awaiting final spec review for acceptance."
+status: planned
+status_description: "Accepted on 2026-12-19 (Q1: A, R-5 clean); ready for task breakdown."
 issue: https://github.com/vhco-pro/ssm-connect/issues/59
 goal: "Web forwards remember each profile's desired on/off state across relaunches, keep retrying transient startup and runtime failures with bounded backoff, and resume automatically after sign-in."
 covers:

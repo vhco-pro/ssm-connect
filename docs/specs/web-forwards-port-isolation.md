@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Draft for #60 with Q1: A settled; awaiting final spec review for acceptance."
+status: planned
+status_description: "Accepted on 2026-12-19 (Q1: A, R-4 clean); ready for task breakdown."
 issue: https://github.com/vhco-pro/ssm-connect/issues/60
 goal: "A busy local forward port degrades only that named forward and reports the port conflict, while SOCKS and every other available web forward still start and serve traffic."
 covers:
