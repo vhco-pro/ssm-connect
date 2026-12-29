@@ -2,7 +2,7 @@
 # The plugin's references/loop-settings.md documents every field.
 schema_version: 1
 
-# Authoring and implementation run on Opus. Independent reviews go to GPT through the Codex CLI:
+# Authoring runs on Opus and implementation on Sonnet. Independent reviews go to GPT through the Codex CLI:
 # spec reviews read-only, implementation reviews workspace-write under the route's preservation check.
 roles:
   author:
@@ -10,7 +10,7 @@ roles:
     model: opus
   implementer:
     route: host
-    model: opus
+    model: sonnet
   spec_reviewer:
     route: command
     model: gpt-6.1-sol
